@@ -90,6 +90,8 @@ func message(fe validator.FieldError) string {
 		return "must be exactly " + fe.Param() + unit(fe)
 	case "oneof":
 		return "must be one of: " + fe.Param()
+	case "unique":
+		return "must not contain duplicates"
 	case "email":
 		return "must be a valid email"
 	case "url":

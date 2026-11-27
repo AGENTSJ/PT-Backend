@@ -18,13 +18,14 @@ import (
 type Code string
 
 const (
-	CodeBadRequest  Code = "BAD_REQUEST"
-	CodeValidation  Code = "VALIDATION_FAILED"
-	CodeNotFound    Code = "NOT_FOUND"
-	CodeConflict    Code = "CONFLICT"
-	CodeTimeout     Code = "TIMEOUT"
-	CodeInternal    Code = "INTERNAL"
-	CodeUnavailable Code = "SERVICE_UNAVAILABLE"
+	CodeBadRequest   Code = "BAD_REQUEST"
+	CodeValidation   Code = "VALIDATION_FAILED"
+	CodeUnauthorized Code = "UNAUTHORIZED"
+	CodeNotFound     Code = "NOT_FOUND"
+	CodeConflict     Code = "CONFLICT"
+	CodeTimeout      Code = "TIMEOUT"
+	CodeInternal     Code = "INTERNAL"
+	CodeUnavailable  Code = "SERVICE_UNAVAILABLE"
 )
 
 type AppError struct {
@@ -56,6 +57,11 @@ func BadRequest(message string) *AppError {
 
 func Validation(fields map[string]string) *AppError {
 	return &AppError{Status: http.StatusBadRequest, Code: CodeValidation, Message: "Validation failed", Fields: fields}
+}
+
+// Unauthorized means the caller isn't signed in (or their credentials are invalid).
+func Unauthorized(message string) *AppError {
+	return &AppError{Status: http.StatusUnauthorized, Code: CodeUnauthorized, Message: message}
 }
 
 func NotFound(message string) *AppError {

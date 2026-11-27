@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"pt/core/apperror"
 )
@@ -69,4 +70,24 @@ func PathInt64(r *http.Request, name string) (int64, error) {
 		return 0, apperror.BadRequest("Invalid " + name)
 	}
 	return v, nil
+}
+
+// PathDate reads a yyyy-MM-dd path parameter, e.g. {date} in "GET /days/{date}".
+// The result is midnight UTC.
+func PathDate(r *http.Request, name string) (time.Time, error) {
+	return parseDate(name, r.PathValue(name))
+}
+
+// QueryDate reads a required yyyy-MM-dd query parameter, e.g. ?from=2026-11-01.
+// The result is midnight UTC.
+func QueryDate(r *http.Request, name string) (time.Time, error) {
+	return parseDate(name, r.URL.Query().Get(name))
+}
+
+func parseDate(name, value string) (time.Time, error) {
+	t, err := time.Parse(time.DateOnly, value)
+	if err != nil {
+		return time.Time{}, apperror.BadRequest("Invalid " + name + ", expected yyyy-MM-dd")
+	}
+	return t, nil
 }

@@ -80,12 +80,28 @@ Run `goose redo` before you commit a new migration to test its Down section.
 
 ## API
 
-| Method | Path               | Description                   |
-| ------ | ------------------ | ----------------------------- |
-| GET    | `/health`          | Liveness plus a database ping |
-| POST   | `/food/foods`      | Create a food                 |
-| GET    | `/food/foods`      | List foods                    |
-| GET    | `/food/foods/{id}` | Get a food by id              |
+`/nutrition` routes are behind `user.Authenticate`, which puts the caller's
+`auth.AuthUser` (id, authId, name, email, role) in the request context;
+controllers read it with `auth.UserFromRequest(r)`. Until JWT verification is
+added, the middleware loads that user from an `X-User-ID` header (401 if it is
+missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
+`BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
+
+| Method | Path                                                       | Description                                                            |
+| ------ | ---------------------------------------------------------- | ---------------------------------------------------------------------- |
+| GET    | `/health`                                                  | Liveness plus a database ping                                          |
+| POST   | `/user/users`                                              | Create a user                                                          |
+| GET    | `/user/users/{id}`                                         | Get a user                                                             |
+| POST   | `/nutrition/foods`                                         | Add a food (servings, macros and micros per 100 g) to the catalog      |
+| GET    | `/nutrition/foods?search=`                                 | List active foods, or search them by name                              |
+| GET    | `/nutrition/foods/{id}`                                    | Get a food                                                             |
+| DELETE | `/nutrition/foods/{id}`                                    | Remove a food from the catalog (soft delete; logged days keep it)      |
+| GET    | `/nutrition/days?from=&to=`                                | Stored days in a range (max 366 days), with meals and logged foods     |
+| GET    | `/nutrition/days/{date}`                                   | One day; an unsaved empty day (`id` 0) if nothing is logged yet        |
+| GET    | `/nutrition/days/{date}/meals/{mealCode}/suggestions`      | Foods eaten in this meal over the previous 5 days, else the catalog    |
+| POST   | `/nutrition/days/{date}/meals/{mealCode}/logged-foods`     | Log `{servingId, quantity}`; creates the day on first log              |
+| PUT    | `/nutrition/logged-foods/{id}`                             | Change a logged food's serving and quantity                            |
+| DELETE | `/nutrition/logged-foods/{id}`                             | Remove a logged food                                                   |
 
 ## Project layout
 
