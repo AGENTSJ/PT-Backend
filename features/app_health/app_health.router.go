@@ -1,0 +1,22 @@
+package apphealth
+
+import (
+	"net/http"
+	"pt/core/apperror"
+	"pt/core/httpx"
+	"pt/db"
+)
+
+var appHealthRoutes = http.NewServeMux()
+
+func GetAppHealthRouter() *http.ServeMux {
+	appHealthRoutes.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if err := db.Main.Ping(r.Context()); err != nil {
+			httpx.Fail(w, apperror.Unavailable("Database unavailable").Wrap(err))
+			return
+		}
+		httpx.OK(w, http.StatusOK, "OK", map[string]string{"status": "ok"})
+	})
+
+	return appHealthRoutes
+}
