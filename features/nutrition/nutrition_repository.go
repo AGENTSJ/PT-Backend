@@ -72,27 +72,28 @@ func (r *NutritionRepository) CreateFood(ctx context.Context, f *Food) error {
 	return apperror.FromDB(tx.Commit(ctx), "Food")
 }
 
-// GetFoodByID returns userID's food with its servings and nutrients, active
-// or not. Another user's food is NotFound.
+// GetFoodByID returns a default food or userID's custom food, with its
+// servings and nutrients, active or not. Another user's food is NotFound.
 func (r *NutritionRepository) GetFoodByID(ctx context.Context, userID, id int64) (*Food, error) {
 	foods, err := r.foodsByIDs(ctx, []int64{id})
 	if err != nil {
 		return nil, err
 	}
 	f, ok := foods[id]
-	if !ok || f.UserID != userID {
+	if !ok || (f.UserID != nil && *f.UserID != userID) {
 		return nil, apperror.NotFound("Food not found")
 	}
 	return f, nil
 }
 
-// GetFoodByServingID returns userID's food that servingID belongs to.
+// GetFoodByServingID returns the default or userID's custom food that
+// servingID belongs to.
 func (r *NutritionRepository) GetFoodByServingID(ctx context.Context, userID, servingID int64) (*Food, error) {
 	var foodID int64
 	err := db.Main.QueryRow(ctx,
 		`SELECT s.food_id FROM food_servings s
 		 JOIN foods f ON f.id = s.food_id
-		 WHERE s.id = $1 AND f.user_id = $2`,
+		 WHERE s.id = $1 AND (f.user_id = $2 OR f.user_id IS NULL)`,
 		servingID, userID,
 	).Scan(&foodID)
 	if err != nil {
@@ -101,22 +102,23 @@ func (r *NutritionRepository) GetFoodByServingID(ctx context.Context, userID, se
 	return r.GetFoodByID(ctx, userID, foodID)
 }
 
-// ListFoods returns userID's active foods, sorted by name. With a search term
-// it returns at most 50 matching foods, best first: names starting with the
-// term, then names with a word starting with it, then names containing it.
+// ListFoods returns the active default foods and userID's active custom foods,
+// sorted by name. With a search term it returns at most 50 matching foods,
+// best first: names starting with the term, then names with a word starting
+// with it, then names containing it.
 func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, search string) ([]*Food, error) {
 	var rows pgx.Rows
 	var err error
 	if search == "" {
 		rows, err = db.Main.Query(ctx,
 			`SELECT id, user_id, name, image_url, active FROM foods
-			 WHERE user_id = $1 AND active
+			 WHERE (user_id = $1 OR user_id IS NULL) AND active
 			 ORDER BY name`,
 			userID)
 	} else {
 		rows, err = db.Main.Query(ctx,
 			`SELECT id, user_id, name, image_url, active FROM foods
-			 WHERE user_id = $1 AND active AND lower(name) LIKE '%' || $2 || '%'
+			 WHERE (user_id = $1 OR user_id IS NULL) AND active AND lower(name) LIKE '%' || $2 || '%'
 			 ORDER BY CASE
 			              WHEN lower(name) LIKE $2 || '%' THEN 0
 			              WHEN ' ' || lower(name) LIKE '% ' || $2 || '%' THEN 1
@@ -177,8 +179,8 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 	return foods, nil
 }
 
-// DeactivateFood soft-deletes a food: it leaves the catalog but stays on the
-// days it was logged.
+// DeactivateFood soft-deletes userID's custom food: it leaves the catalog but
+// stays on the days it was logged. Default foods are NotFound here.
 func (r *NutritionRepository) DeactivateFood(ctx context.Context, userID, id int64) error {
 	tag, err := db.Main.Exec(ctx,
 		`UPDATE foods SET active = FALSE WHERE id = $1 AND user_id = $2`, id, userID)
@@ -195,93 +197,85 @@ func (r *NutritionRepository) DeactivateFood(ctx context.Context, userID, id int
 // oldest first, each with its meals and logged foods. Dates with no stored day
 // are left out.
 func (r *NutritionRepository) ListDays(ctx context.Context, userID int64, from, to time.Time) ([]*Day, error) {
+	// One row per logged food. A meal with nothing logged comes back once with
+	// NULL logged-food columns. Meals is an inner join because a day is always
+	// stored together with its meals (see AddLoggedFood).
 	rows, err := db.Main.Query(ctx,
-		`SELECT id, user_id, date_time FROM days
-		 WHERE user_id = $1 AND date_time BETWEEN $2 AND $3
-		 ORDER BY date_time`,
+		`SELECT d.id, d.date_time, m.id, m.meal_code, m.sort_order,
+		        lf.id, lf.quantity, s.id, s.servings_name, s.in_grams,
+		        f.id, f.user_id, f.name, f.image_url, f.active
+		 FROM days d
+		 JOIN meals m              ON m.day_id = d.id
+		 LEFT JOIN logged_foods lf ON lf.meal_id = m.id
+		 LEFT JOIN food_servings s ON s.id = lf.serving_id
+		 LEFT JOIN foods f         ON f.id = s.food_id
+		 WHERE d.user_id = $1 AND d.date_time BETWEEN $2 AND $3
+		 ORDER BY d.date_time, m.sort_order, m.id, lf.id`,
 		userID, from, to)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Day")
 	}
-	days, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Day, error) {
-		d := &Day{Meals: []*Meal{}}
-		err := row.Scan(&d.ID, &d.UserID, &d.DateTime)
-		return d, err
-	})
-	if err != nil {
+	defer rows.Close()
+
+	days := []*Day{}
+	var foods []*Food // distinct foods, in first-logged order
+	foodByID := make(map[int64]*Food)
+	for rows.Next() {
+		var dayID, mealID, mealOrder int64
+		var dateTime time.Time
+		var mealCode MealCode
+		var lfID, servingID, foodID, foodUserID *int64
+		var quantity, inGrams *float64
+		var servingName, foodName, imageURL *string
+		var foodActive *bool
+		err := rows.Scan(&dayID, &dateTime, &mealID, &mealCode, &mealOrder,
+			&lfID, &quantity, &servingID, &servingName, &inGrams,
+			&foodID, &foodUserID, &foodName, &imageURL, &foodActive)
+		if err != nil {
+			return nil, apperror.FromDB(err, "Day")
+		}
+
+		// Rows are sorted by day then meal, so a new ID means a new day or meal.
+		if len(days) == 0 || days[len(days)-1].ID != dayID {
+			days = append(days, &Day{ID: dayID, UserID: userID, DateTime: dateTime, Meals: []*Meal{}})
+		}
+		day := days[len(days)-1]
+		if len(day.Meals) == 0 || day.Meals[len(day.Meals)-1].ID != mealID {
+			day.Meals = append(day.Meals, &Meal{ID: mealID, MealCode: mealCode, Order: mealOrder, LoggedFoods: []LoggedFood{}})
+		}
+		if lfID == nil {
+			continue // meal with nothing logged
+		}
+		meal := day.Meals[len(day.Meals)-1]
+
+		if foodByID[*foodID] == nil {
+			f := &Food{ID: *foodID, UserID: foodUserID, Name: *foodName, ImageURL: imageURL, Active: *foodActive}
+			foodByID[f.ID] = f
+			foods = append(foods, f)
+		}
+		// Only Food.ID for now; the full food is copied in below.
+		meal.LoggedFoods = append(meal.LoggedFoods, LoggedFood{
+			ID:       *lfID,
+			Quantity: *quantity,
+			Serving:  FoodServing{ID: *servingID, ServingsName: *servingName, InGrams: *inGrams},
+			Food:     Food{ID: *foodID},
+		})
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Day")
 	}
-	if len(days) == 0 {
-		return days, nil
-	}
 
-	dayByID := make(map[int64]*Day, len(days))
-	dayIDs := make([]int64, 0, len(days))
-	for _, d := range days {
-		dayByID[d.ID] = d
-		dayIDs = append(dayIDs, d.ID)
-	}
-
-	rows, err = db.Main.Query(ctx,
-		`SELECT day_id, id, meal_code, sort_order FROM meals WHERE day_id = ANY($1) ORDER BY sort_order`,
-		dayIDs)
-	if err != nil {
-		return nil, apperror.FromDB(err, "Meal")
-	}
-	mealByID := make(map[int64]*Meal, len(days)*len(DayMealCodes))
-	var dayID int64
-	var m Meal
-	_, err = pgx.ForEachRow(rows, []any{&dayID, &m.ID, &m.MealCode, &m.Order}, func() error {
-		meal := &Meal{ID: m.ID, MealCode: m.MealCode, Order: m.Order, LoggedFoods: []LoggedFood{}}
-		dayByID[dayID].Meals = append(dayByID[dayID].Meals, meal)
-		mealByID[meal.ID] = meal
-		return nil
-	})
-	if err != nil {
-		return nil, apperror.FromDB(err, "Meal")
-	}
-
-	// lf.Food.ID is set here; the rest of each food is loaded below.
-	rows, err = db.Main.Query(ctx,
-		`SELECT lf.meal_id, lf.id, lf.quantity, s.id, s.servings_name, s.in_grams, s.food_id
-		 FROM logged_foods lf
-		 JOIN meals m         ON m.id = lf.meal_id
-		 JOIN food_servings s ON s.id = lf.serving_id
-		 WHERE m.day_id = ANY($1)
-		 ORDER BY lf.id`,
-		dayIDs)
-	if err != nil {
-		return nil, apperror.FromDB(err, "Logged food")
-	}
-	var mealIDs []int64 // mealIDs[i] is the meal of logged[i]
-	var logged []LoggedFood
-	var foodIDs []int64
-	seenFood := make(map[int64]bool)
-	var mealID int64
-	var lf LoggedFood
-	_, err = pgx.ForEachRow(rows,
-		[]any{&mealID, &lf.ID, &lf.Quantity, &lf.Serving.ID, &lf.Serving.ServingsName, &lf.Serving.InGrams, &lf.Food.ID},
-		func() error {
-			mealIDs = append(mealIDs, mealID)
-			logged = append(logged, lf)
-			if !seenFood[lf.Food.ID] {
-				seenFood[lf.Food.ID] = true
-				foodIDs = append(foodIDs, lf.Food.ID)
-			}
-			return nil
-		})
-	if err != nil {
-		return nil, apperror.FromDB(err, "Logged food")
-	}
-
-	foods, err := r.foodsByIDs(ctx, foodIDs)
-	if err != nil {
+	// Servings, macros and micros are lists per food; joining them above would
+	// multiply the rows, so they are loaded once per distinct food instead.
+	if err := r.fillFoodDetails(ctx, foods); err != nil {
 		return nil, err
 	}
-	for i := range logged {
-		logged[i].Food = *foods[logged[i].Food.ID]
-		meal := mealByID[mealIDs[i]]
-		meal.LoggedFoods = append(meal.LoggedFoods, logged[i])
+	for _, d := range days {
+		for _, m := range d.Meals {
+			for i := range m.LoggedFoods {
+				m.LoggedFoods[i].Food = *foodByID[m.LoggedFoods[i].Food.ID]
+			}
+		}
 	}
 	return days, nil
 }
