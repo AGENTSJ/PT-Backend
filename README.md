@@ -80,7 +80,8 @@ Run `goose redo` before you commit a new migration to test its Down section.
 
 ## API
 
-`/nutrition`, `/user-physical-profile` and `/journey-and-goals` routes are behind `user.Authenticate`, which puts the caller's
+`/nutrition`, `/user-physical-profile`, `/journey-and-goals`, `/workouts`, `/sets`,
+`/fatigue`, `/routines`, `/sessions` and `/advices` routes are behind `user.Authenticate`, which puts the caller's
 `auth.AuthUser` (id, authId, name, email, role) in the request context;
 controllers read it with `auth.UserFromRequest(r)`. Until JWT verification is
 added, the middleware loads that user from an `X-User-ID` header (401 if it is
@@ -116,11 +117,50 @@ missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
 | POST   | `/journey-and-goals/journeys/{id}/stop`                    | End as `Failed` with `{tillDate, stoppingReason}`                      |
 | POST   | `/journey-and-goals/journeys/{id}/complete`                | End as `Succeeded` with `{tillDate}`                                   |
 | DELETE | `/journey-and-goals/journeys/{id}`                         | Remove an ended journey                                                |
+| POST   | `/workouts`                                                | Add a custom workout `{name, description, imageUrl, volumes:[{muscleCode, volume}]}` |
+| GET    | `/workouts?search=`                                        | Active default + custom workouts (with volumes, `activeSetCount`), or search by name |
+| GET    | `/workouts/{id}`                                           | Workout with your `note` and `percentageDrop`                          |
+| PUT    | `/workouts/{id}`                                           | Replace a custom workout's definition and volumes                      |
+| DELETE | `/workouts/{id}`                                           | Remove a custom workout (soft delete; routines hide it, sessions keep it) |
+| PUT    | `/workouts/{id}/note`                                      | Save your note `{note}`; blank removes it                               |
+| PUT    | `/workouts/{id}/percentage-drop`                           | Save `{percentageDrop}` (0 to <100)                                     |
+| DELETE | `/workouts/{id}/percentage-drop`                           | Back to the app default (`percentageDrop` null)                        |
+| POST   | `/sets`                                                    | Add a set `{workoutId, value}` (kg); weights are unique per workout   |
+| GET    | `/sets?workoutId=`                                         | Your sets of a workout, lightest first, with logs and `pr`             |
+| PUT    | `/sets/{id}`                                               | Enable or disable a set `{isActive}`                                   |
+| DELETE | `/sets/{id}`                                               | Remove a set and its logs                                              |
+| PUT    | `/sets/{id}/logs/{date}`                                   | Log `{value}` reps on that date (one per set per date; replaces); returns the set |
+| DELETE | `/sets/{id}/logs/{date}`                                   | Undo that date's log; returns the set                                  |
+| POST   | `/routines`                                                | Create `{name, description, workoutIds}` at the end of your routines   |
+| GET    | `/routines`                                                | Your routines in order, with workouts                                  |
+| PUT    | `/routines/order`                                          | Reorder: `{routineIds}` listing every routine once                     |
+| GET    | `/routines/{id}`                                           | One routine                                                            |
+| PUT    | `/routines/{id}`                                           | Replace `{name, description, workoutIds}` (ordered; `[]` empties it)   |
+| DELETE | `/routines/{id}`                                           | Remove a routine (its workouts stay)                                   |
+| GET    | `/sessions?from=&to=`                                      | Stored sessions in a range (max 366 days), newest first                |
+| GET    | `/sessions/{date}`                                         | One date's session; unsaved empty session (`id` 0) if none yet         |
+| POST   | `/sessions/{date}/workouts`                                | Append `{workoutIds}` (picked, or a routine's); creates the session    |
+| DELETE | `/sessions/{date}/workouts/{workoutId}`                    | Take a workout out of the session                                      |
+| GET    | `/fatigue?from=&to=`                                       | Per date with logs: `{muscle: Σ volume}` over that date's logged sets  |
+| POST   | `/advices`                                                 | Add `{title, description, conditions, category, status}`               |
+| GET    | `/advices`                                                 | All your advices, newest first                                         |
+| PUT    | `/advices/{id}/status`                                     | Move an advice to `{status}`                                           |
+| DELETE | `/advices/{id}`                                            | Remove an advice                                                       |
 
 Physical profiles and goals are never edited: each save adds a row, and earlier rows
 are kept as history. "On `{date}`" means the latest row created by the end of
 that day, in UTC. Journeys store no progress; the app computes it from
 `/nutrition/days` between `startDate` and `tillDate`.
+
+Workouts follow the food catalog: `userId` null is an app default workout (seeded,
+read-only); sets, logs, notes and percentage drops are per user, also on default
+workouts. `muscleCode` is one of `chest`, `back`, `frontDeltoid`, `medialDeltoid`,
+`rearDeltoid`, `biceps`, `triceps`, `forearms`, `abdominals`, `obliques`, `glutes`,
+`quadriceps`, `hamstrings`, `calves`, `traps`, `lats`, `neck`, `lowerBack`, `hipFlexors`,
+`adductors`, `abductors`. Advice `status` is `onGoing`, `worked` or `notWorked`;
+`category` is `NUTRITION`, `HYDRATION`, `TRAINING`, `RECOVERY_SLEEP`, `WEIGHT_MANAGEMENT`,
+`HEALTH_WELLNESS`, `ACTIVITY`, `MENTAL_WELLNESS`, `HABITS`, `SUPPLEMENTS` or `PERFORMANCE`.
+Fatigue-adjusted reps and progression are computed in the app.
 
 ## Project layout
 

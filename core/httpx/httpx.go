@@ -72,6 +72,15 @@ func PathInt64(r *http.Request, name string) (int64, error) {
 	return v, nil
 }
 
+// QueryInt64 reads a required int64 query parameter, e.g. ?workoutId=3.
+func QueryInt64(r *http.Request, name string) (int64, error) {
+	v, err := strconv.ParseInt(r.URL.Query().Get(name), 10, 64)
+	if err != nil {
+		return 0, apperror.BadRequest("Invalid " + name)
+	}
+	return v, nil
+}
+
 // PathDate reads a yyyy-MM-dd path parameter, e.g. {date} in "GET /days/{date}".
 // The result is midnight UTC.
 func PathDate(r *http.Request, name string) (time.Time, error) {

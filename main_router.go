@@ -2,11 +2,14 @@ package main
 
 import (
 	"net/http"
+	"pt/features/advices"
 	apphealth "pt/features/app_health"
 	journeyandgoals "pt/features/journey_and_goals"
 	"pt/features/nutrition"
+	routinesandsessions "pt/features/routines_and_sessions"
 	"pt/features/user"
 	"pt/features/user_physical_profile"
+	"pt/features/workouts"
 )
 
 var mainRouter = http.NewServeMux()
@@ -17,5 +20,23 @@ func GetMainRoutes() *http.ServeMux {
 	mainRouter.Handle("/nutrition/", user.Authenticate(http.StripPrefix("/nutrition", nutrition.GetNutritionRoutes())))
 	mainRouter.Handle("/user-physical-profile/", user.Authenticate(http.StripPrefix("/user-physical-profile", userphysicalprofile.GetUserPhysicalProfileRoutes())))
 	mainRouter.Handle("/journey-and-goals/", user.Authenticate(http.StripPrefix("/journey-and-goals", journeyandgoals.GetJourneyAndGoalsRoutes())))
+
+	// These features own top-level paths, so they are mounted without a prefix.
+	// Each is registered at "/x" and "/x/": with only "/x/", a POST /x would be
+	// redirected.
+	workoutsHandler := user.Authenticate(workouts.GetWorkoutsRoutes())
+	mainRouter.Handle("/workouts", workoutsHandler)
+	mainRouter.Handle("/workouts/", workoutsHandler)
+	mainRouter.Handle("/sets", workoutsHandler)
+	mainRouter.Handle("/sets/", workoutsHandler)
+	mainRouter.Handle("/fatigue", workoutsHandler)
+	routinesAndSessionsHandler := user.Authenticate(routinesandsessions.GetRoutinesAndSessionsRoutes())
+	mainRouter.Handle("/routines", routinesAndSessionsHandler)
+	mainRouter.Handle("/routines/", routinesAndSessionsHandler)
+	mainRouter.Handle("/sessions", routinesAndSessionsHandler)
+	mainRouter.Handle("/sessions/", routinesAndSessionsHandler)
+	advicesHandler := user.Authenticate(advices.GetAdvicesRoutes())
+	mainRouter.Handle("/advices", advicesHandler)
+	mainRouter.Handle("/advices/", advicesHandler)
 	return mainRouter
 }
