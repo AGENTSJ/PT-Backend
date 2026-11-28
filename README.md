@@ -80,7 +80,7 @@ Run `goose redo` before you commit a new migration to test its Down section.
 
 ## API
 
-`/nutrition` routes are behind `user.Authenticate`, which puts the caller's
+`/nutrition`, `/user-physical-profile` and `/journey-and-goals` routes are behind `user.Authenticate`, which puts the caller's
 `auth.AuthUser` (id, authId, name, email, role) in the request context;
 controllers read it with `auth.UserFromRequest(r)`. Until JWT verification is
 added, the middleware loads that user from an `X-User-ID` header (401 if it is
@@ -102,6 +102,25 @@ missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
 | POST   | `/nutrition/days/{date}/meals/{mealCode}/logged-foods`     | Log `{servingId, quantity}`; creates the day on first log              |
 | PUT    | `/nutrition/logged-foods/{id}`                             | Change a logged food's serving and quantity                            |
 | DELETE | `/nutrition/logged-foods/{id}`                             | Remove a logged food                                                   |
+| POST   | `/user-physical-profile/physical-profiles`                                        | Record `{height, weight, activityLevel}`; becomes the active profile   |
+| GET    | `/user-physical-profile/physical-profiles`                                        | Profile history, newest first                                          |
+| GET    | `/user-physical-profile/physical-profiles/active`                                 | Current profile (`null` if none)                                       |
+| GET    | `/user-physical-profile/physical-profiles/on/{date}`                              | Profile in effect on that date (`null` if none)                        |
+| POST   | `/journey-and-goals/goals`                                 | Save `{calorieChangeGoal, stepGoal, targetWeight}` as the active goal; 409 while a journey is ongoing |
+| GET    | `/journey-and-goals/goals`                                 | Goal history, newest first                                             |
+| GET    | `/journey-and-goals/goals/active`                          | Current goal (`null` if none)                                          |
+| GET    | `/journey-and-goals/goals/on/{date}`                       | Goal in effect on that date (`null` if none)                           |
+| POST   | `/journey-and-goals/journeys`                              | Start a journey `{startDate}` against the active goal (one at a time)  |
+| GET    | `/journey-and-goals/journeys`                              | All journeys, most recently started first, with goal and start physical profile |
+| GET    | `/journey-and-goals/journeys/active`                       | The ongoing journey (`null` if none)                                   |
+| POST   | `/journey-and-goals/journeys/{id}/stop`                    | End as `Failed` with `{tillDate, stoppingReason}`                      |
+| POST   | `/journey-and-goals/journeys/{id}/complete`                | End as `Succeeded` with `{tillDate}`                                   |
+| DELETE | `/journey-and-goals/journeys/{id}`                         | Remove an ended journey                                                |
+
+Physical profiles and goals are never edited: each save adds a row, and earlier rows
+are kept as history. "On `{date}`" means the latest row created by the end of
+that day, in UTC. Journeys store no progress; the app computes it from
+`/nutrition/days` between `startDate` and `tillDate`.
 
 ## Project layout
 

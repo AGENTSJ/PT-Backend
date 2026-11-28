@@ -25,6 +25,7 @@ func (s *UserService) Create(ctx context.Context, req CreateUserRequest) (*User,
 		Email:  strings.ToLower(strings.TrimSpace(req.Email)),
 		AuthID: strings.TrimSpace(req.AuthID),
 		Role:   auth.RoleUser,
+		Gender: req.Gender,
 	}
 	if err := s.userRepo.Create(ctx, u); err != nil {
 		return nil, err
