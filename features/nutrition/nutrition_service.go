@@ -29,11 +29,11 @@ func NewNutritionService(nutritionRepo *NutritionRepository) *NutritionService {
 	return &NutritionService{nutritionRepo: nutritionRepo}
 }
 
-// CreateFood adds a food to the catalog. Micros must use the unit listed in
-// MicroNutrientUnits, so day totals can add them up.
+// CreateFood adds a custom food of userID to the catalog. Micros must use the
+// unit listed in MicroNutrientUnits, so day totals can add them up.
 func (s *NutritionService) CreateFood(ctx context.Context, userID int64, req CreateFoodRequest) (*Food, error) {
 	f := &Food{
-		UserID:   userID,
+		UserID:   &userID,
 		Name:     strings.TrimSpace(req.Name),
 		ImageURL: req.ImageURL,
 		Servings: make([]FoodServing, 0, len(req.Servings)),
@@ -82,7 +82,8 @@ func (s *NutritionService) ListFoods(ctx context.Context, userID int64, search s
 	return s.nutritionRepo.ListFoods(ctx, userID, strings.TrimSpace(search))
 }
 
-// DeleteFood removes a food from the catalog. Days it was logged on keep it.
+// DeleteFood removes a custom food from the catalog. Days it was logged on
+// keep it. Default foods can't be deleted by users.
 func (s *NutritionService) DeleteFood(ctx context.Context, userID, id int64) error {
 	return s.nutritionRepo.DeactivateFood(ctx, userID, id)
 }

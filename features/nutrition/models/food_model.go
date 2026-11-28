@@ -3,7 +3,7 @@ package models
 // Food is an entry in a user's food catalog. Macros and Micros are per 100 g.
 type Food struct {
 	ID       int64            `json:"id"`
-	UserID   int64            `json:"userId"`
+	UserID   *int64           `json:"userId"` // nil for an app default food
 	Name     string           `json:"name"`
 	ImageURL *string          `json:"imageUrl"`
 	Active   bool             `json:"active"`

@@ -9,19 +9,23 @@ CREATE TABLE users (
     role    TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin'))
 );
 
--- Each user's own food catalog. Every nutrient value is per 100 g of the food.
+-- The food catalog. user_id NULL is an app default food, visible to every
+-- user and read-only to them; otherwise it is a custom food only its owner can
+-- see. Every nutrient value is per 100 g of the food.
 CREATE TABLE foods (
     id        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    user_id   BIGINT  NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    user_id   BIGINT REFERENCES users (id) ON DELETE CASCADE,
     name      TEXT    NOT NULL,
     image_url TEXT,
     active    BOOLEAN NOT NULL DEFAULT TRUE
 );
 
 -- Foods are soft-deleted (active = false) because logged foods keep pointing
--- at them, so only a user's active foods need unique names. Also serves
--- "a user's active foods" lookups.
+-- at them, so only active foods need unique names. NULLs are distinct in a
+-- unique index, so default foods need their own index. A custom food may share
+-- a default food's name. These also serve the active-foods lookups.
 CREATE UNIQUE INDEX uq_foods_user_active_name ON foods (user_id, lower(name)) WHERE active;
+CREATE UNIQUE INDEX uq_foods_default_active_name ON foods (lower(name)) WHERE active AND user_id IS NULL;
 
 CREATE TABLE food_servings (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
