@@ -6,6 +6,7 @@ import (
 	"pt/core/auth"
 	"pt/core/httpx"
 	"pt/core/validate"
+	activitymodels "pt/features/activity/models"
 	. "pt/features/journey_and_goals/models"
 )
 
@@ -150,6 +151,32 @@ func (c *JourneyAndGoalsController) GetActiveJourney(w http.ResponseWriter, r *h
 		return
 	}
 	httpx.OK(w, http.StatusOK, "Journey fetched", j)
+}
+
+// LogJourney: POST /journeys/active/log. Syncs the steps sent (same body as
+// the activity steps sync) and returns the ongoing journey with fresh progress.
+func (c *JourneyAndGoalsController) LogJourney(w http.ResponseWriter, r *http.Request) {
+	authUser, err := auth.UserFromRequest(r)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	var req activitymodels.SyncStepsRequest
+	if err := httpx.Decode(w, r, &req); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if err := validate.Struct(req); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
+	j, err := c.journeyAndGoalsService.LogJourney(r.Context(), authUser.ID, req)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	httpx.OK(w, http.StatusOK, "Journey logged", j)
 }
 
 func (c *JourneyAndGoalsController) StopJourney(w http.ResponseWriter, r *http.Request) {
