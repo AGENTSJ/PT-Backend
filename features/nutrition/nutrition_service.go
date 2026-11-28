@@ -31,20 +31,24 @@ func NewNutritionService(nutritionRepo *NutritionRepository) *NutritionService {
 
 // CreateFood adds a custom food of userID to the catalog. Micros must use the
 // unit listed in MicroNutrientUnits, so day totals can add them up.
+// Every food gets a 1 g GramsServingName serving first, so any amount can be
+// logged in grams; a serving of that name in req (any case) is replaced by it.
 func (s *NutritionService) CreateFood(ctx context.Context, userID int64, req CreateFoodRequest) (*Food, error) {
 	f := &Food{
 		UserID:   &userID,
 		Name:     strings.TrimSpace(req.Name),
 		ImageURL: req.ImageURL,
-		Servings: make([]FoodServing, 0, len(req.Servings)),
+		Servings: make([]FoodServing, 0, len(req.Servings)+1),
 		Macros:   make([]MacroNutrients, 0, len(req.Macros)),
 		Micros:   make([]MicroNutrients, 0, len(req.Micros)),
 	}
+	f.Servings = append(f.Servings, FoodServing{ServingsName: GramsServingName, InGrams: 1})
 	for _, sr := range req.Servings {
-		f.Servings = append(f.Servings, FoodServing{
-			ServingsName: strings.TrimSpace(sr.ServingsName),
-			InGrams:      sr.InGrams,
-		})
+		name := strings.TrimSpace(sr.ServingsName)
+		if strings.EqualFold(name, GramsServingName) {
+			continue
+		}
+		f.Servings = append(f.Servings, FoodServing{ServingsName: name, InGrams: sr.InGrams})
 	}
 	for _, mr := range req.Macros {
 		f.Macros = append(f.Macros, MacroNutrients{Nutrient: mr.Nutrient, Unit: MacroUnit, Value: mr.Value})

@@ -12,6 +12,9 @@ type Food struct {
 	Micros   []MicroNutrients `json:"micros"`
 }
 
+// GramsServingName is the 1 g serving every food has as its first serving.
+const GramsServingName = "grams"
+
 // FoodServing is a named portion of a Food, e.g. "1 cup" = 240 g.
 type FoodServing struct {
 	ID           int64   `json:"id"`

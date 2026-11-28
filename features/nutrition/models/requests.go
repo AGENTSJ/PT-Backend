@@ -3,7 +3,7 @@ package models
 type CreateFoodRequest struct {
 	Name     string                     `json:"name"     validate:"notblank,max=100"`
 	ImageURL *string                    `json:"imageUrl"`
-	Servings []CreateFoodServingRequest `json:"servings" validate:"min=1,unique=ServingsName,dive"`
+	Servings []CreateFoodServingRequest `json:"servings" validate:"unique=ServingsName,dive"` // may be empty: a grams serving is always added
 	Macros   []CreateMacroRequest       `json:"macros"   validate:"unique=Nutrient,dive"`
 	Micros   []CreateMicroRequest       `json:"micros"   validate:"unique=Nutrient,dive"`
 }
