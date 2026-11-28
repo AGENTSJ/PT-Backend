@@ -2,7 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+
+	"github.com/joho/godotenv"
 )
 
 // Config holds settings read from environment variables.
@@ -13,7 +17,13 @@ type Config struct {
 	LogLevel    string // debug | info | success | warn | error
 }
 
+// Load reads .env from the working directory if it exists, then reads the
+// environment. Variables already set in the environment win over .env.
 func Load() (*Config, error) {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("load .env: %w", err)
+	}
+
 	cfg := &Config{
 		Env:         getEnv("APP_ENV", "development"),
 		Port:        getEnv("PORT", "8080"),

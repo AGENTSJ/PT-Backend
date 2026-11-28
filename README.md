@@ -13,8 +13,9 @@ Go HTTP API backed by Postgres (pgx). Migrations are managed with goose.
 
 ## Configuration
 
-The server reads these environment variables. It does **not** load `.env`.
-Set them in your shell or run configuration.
+The server reads these environment variables. On startup it also loads `.env`
+from the working directory if the file exists. Variables already set in the
+environment take priority over `.env`, so production can set them directly.
 
 | Variable       | Required | Default       | Notes                                                  |
 | -------------- | -------- | ------------- | ------------------------------------------------------ |
@@ -23,8 +24,8 @@ Set them in your shell or run configuration.
 | `APP_ENV`      | no       | `development` | `production` switches logs to JSON                     |
 | `LOG_LEVEL`    | no       | `debug`       | `debug`, `info`, `success`, `warn`, `error`            |
 
-goose reads its own settings from `.env`. Copy the example and fill in your
-database URL:
+goose reads its `GOOSE_*` settings from the same `.env`. Copy the example and
+fill in your database URL (both `DATABASE_URL` and `GOOSE_DBSTRING`):
 
 ```sh
 cp .env.example .env
@@ -34,16 +35,7 @@ cp .env.example .env
 
 1. Create the database (e.g. `createdb pt`).
 2. Apply migrations: `goose up`
-3. Start the server:
-   ```powershell
-   # PowerShell
-   $env:DATABASE_URL = "postgres://user:password@localhost:5432/pt?sslmode=disable"
-   go run .
-   ```
-   ```sh
-   # bash
-   DATABASE_URL="postgres://user:password@localhost:5432/pt?sslmode=disable" go run .
-   ```
+3. Start the server from the repo root: `go run .`
 4. Check it: `curl http://localhost:8080/health`
 
 ## Migrations

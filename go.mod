@@ -5,6 +5,7 @@ go 1.26.4
 require (
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/joho/godotenv v1.5.1
 )
 
 require (
