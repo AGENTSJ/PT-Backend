@@ -7,8 +7,8 @@ import (
 )
 
 // Journey is a period in which the user works towards Goal. Progress isn't
-// stored: clients compute it from the user's days between StartDate and
-// TillDate (or today while OnGoing).
+// stored: the server computes it on every read from the user's logged days
+// between StartDate and TillDate (or onwards while OnGoing).
 //
 // StartDate and TillDate are dates at midnight UTC. TillDate is nil while the
 // journey is OnGoing. StoppingReason is set only when it was stopped (Failed).
@@ -24,4 +24,5 @@ type Journey struct {
 	JourneyState         JourneyState                               `json:"journeyState"`
 	Goal                 UserGoal                                   `json:"goal"`
 	StartPhysicalProfile *physicalprofilemodels.UserPhysicalProfile `json:"startPhysicalProfile"`
+	Progress             JourneyProgress                            `json:"progress"`
 }

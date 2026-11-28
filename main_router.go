@@ -2,13 +2,14 @@ package main
 
 import (
 	"net/http"
+	"pt/features/activity"
 	"pt/features/advices"
 	apphealth "pt/features/app_health"
 	journeyandgoals "pt/features/journey_and_goals"
 	"pt/features/nutrition"
 	routinesandsessions "pt/features/routines_and_sessions"
 	"pt/features/user"
-	"pt/features/user_physical_profile"
+	userphysicalprofile "pt/features/user_physical_profile"
 	"pt/features/workouts"
 )
 
@@ -20,6 +21,7 @@ func GetMainRoutes() *http.ServeMux {
 	mainRouter.Handle("/nutrition/", user.Authenticate(http.StripPrefix("/nutrition", nutrition.GetNutritionRoutes())))
 	mainRouter.Handle("/user-physical-profile/", user.Authenticate(http.StripPrefix("/user-physical-profile", userphysicalprofile.GetUserPhysicalProfileRoutes())))
 	mainRouter.Handle("/journey-and-goals/", user.Authenticate(http.StripPrefix("/journey-and-goals", journeyandgoals.GetJourneyAndGoalsRoutes())))
+	mainRouter.Handle("/activity/", user.Authenticate(http.StripPrefix("/activity", activity.GetActivityRoutes())))
 
 	// These features own top-level paths, so they are mounted without a prefix.
 	// Each is registered at "/x" and "/x/": with only "/x/", a POST /x would be

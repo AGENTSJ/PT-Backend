@@ -273,6 +273,65 @@ func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) 
 	return apperror.FromDB(tx.Commit(ctx), "Journey")
 }
 
+// ListJourneyDays returns, oldest first, every day of userID's from from to
+// to (inclusive; nil means no end) that has at least one food logged, with
+// what it contributes to journey progress (see JourneyDay). It reads the
+// nutrition, activity and physical profile tables in one query.
+//
+// The body on a day is the user's latest physical profile created by the end
+// of that day (UTC); for days before their first profile, the first one.
+func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID int64, from time.Time, to *time.Time) ([]JourneyDay, error) {
+	rows, err := db.Main.Query(ctx,
+		`WITH eaten AS (
+		     -- Macros are per 100 g of food; grams eaten = quantity * in_grams.
+		     SELECT d.date_time AS day,
+		            SUM(lf.quantity * s.in_grams / 100 * COALESCE(pro.value, 0))  AS protein,
+		            SUM(lf.quantity * s.in_grams / 100 * COALESCE(carb.value, 0)) AS carbohydrate,
+		            SUM(lf.quantity * s.in_grams / 100 * COALESCE(fat.value, 0))  AS fat
+		     FROM days d
+		     JOIN meals m              ON m.day_id = d.id
+		     JOIN logged_foods lf      ON lf.meal_id = m.id
+		     JOIN food_servings s      ON s.id = lf.serving_id
+		     LEFT JOIN macro_nutrients pro  ON pro.food_id = s.food_id  AND pro.nutrient = 'protein'
+		     LEFT JOIN macro_nutrients carb ON carb.food_id = s.food_id AND carb.nutrient = 'carbohydrate'
+		     LEFT JOIN macro_nutrients fat  ON fat.food_id = s.food_id  AND fat.nutrient = 'fat'
+		     WHERE d.user_id = $1 AND d.date_time >= $2 AND ($3::date IS NULL OR d.date_time <= $3)
+		     GROUP BY d.date_time
+		 )
+		 SELECT e.day, e.protein, e.carbohydrate, e.fat, COALESCE(a.steps, 0),
+		        p.weight, p.height, u.gender, u.date_of_birth
+		 FROM eaten e
+		 JOIN users u ON u.id = $1
+		 LEFT JOIN daily_activities a ON a.user_id = $1 AND a.activity_date = e.day
+		 LEFT JOIN LATERAL (
+		     SELECT weight, height
+		     FROM user_physical_profiles
+		     WHERE user_id = $1
+		     -- Profiles created by the end of the day first, latest of them
+		     -- first; otherwise the earliest profile after it.
+		     ORDER BY created_at < (e.day + 1)::timestamp AT TIME ZONE 'UTC' DESC,
+		              CASE WHEN created_at < (e.day + 1)::timestamp AT TIME ZONE 'UTC' THEN created_at END DESC,
+		              created_at
+		     LIMIT 1
+		 ) p ON TRUE
+		 ORDER BY e.day`,
+		userID, from, to,
+	)
+	if err != nil {
+		return nil, apperror.FromDB(err, "Journey")
+	}
+	days, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (JourneyDay, error) {
+		var d JourneyDay
+		err := row.Scan(&d.Date, &d.Protein, &d.Carbohydrate, &d.Fat, &d.Steps,
+			&d.Weight, &d.Height, &d.Gender, &d.DateOfBirth)
+		return d, err
+	})
+	if err != nil {
+		return nil, apperror.FromDB(err, "Journey")
+	}
+	return days, nil
+}
+
 // DeleteJourney removes one of the user's ended journeys. An ongoing journey
 // is a Conflict.
 func (r *JourneyAndGoalsRepository) DeleteJourney(ctx context.Context, userID, id int64) error {
