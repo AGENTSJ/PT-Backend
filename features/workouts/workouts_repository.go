@@ -320,12 +320,15 @@ func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error
 	return apperror.FromDB(err, "Set with this weight")
 }
 
-// ListSets returns userID's sets of a workout, lightest first, with their
+// ListSets returns userID's sets of workoutID (all their sets when nil),
+// by workout then lightest first, with their
 // logs and PR.
-func (r *WorkoutsRepository) ListSets(ctx context.Context, userID, workoutID int64) ([]*WorkoutSet, error) {
+func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
 	rows, err := db.Main.Query(ctx,
-		`SELECT `+setColumns+` FROM workout_sets WHERE workout_id = $1 AND user_id = $2 ORDER BY value`,
-		workoutID, userID)
+		`SELECT `+setColumns+` FROM workout_sets
+		 WHERE user_id = $1 AND ($2::bigint IS NULL OR workout_id = $2)
+		 ORDER BY workout_id, value`,
+		userID, workoutID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Set")
 	}

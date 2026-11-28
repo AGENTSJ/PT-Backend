@@ -21,11 +21,14 @@ const (
 	CodeBadRequest   Code = "BAD_REQUEST"
 	CodeValidation   Code = "VALIDATION_FAILED"
 	CodeUnauthorized Code = "UNAUTHORIZED"
-	CodeNotFound     Code = "NOT_FOUND"
-	CodeConflict     Code = "CONFLICT"
-	CodeTimeout      Code = "TIMEOUT"
-	CodeInternal     Code = "INTERNAL"
-	CodeUnavailable  Code = "SERVICE_UNAVAILABLE"
+	// CodeNotRegistered: the token is valid but no user has its subject yet.
+	// The client shows profile completion and calls POST /user/me.
+	CodeNotRegistered Code = "USER_NOT_REGISTERED"
+	CodeNotFound      Code = "NOT_FOUND"
+	CodeConflict      Code = "CONFLICT"
+	CodeTimeout       Code = "TIMEOUT"
+	CodeInternal      Code = "INTERNAL"
+	CodeUnavailable   Code = "SERVICE_UNAVAILABLE"
 )
 
 type AppError struct {
@@ -62,6 +65,12 @@ func Validation(fields map[string]string) *AppError {
 // Unauthorized means the caller isn't signed in (or their credentials are invalid).
 func Unauthorized(message string) *AppError {
 	return &AppError{Status: http.StatusUnauthorized, Code: CodeUnauthorized, Message: message}
+}
+
+// NotRegistered means the caller signed in with Auth0 but hasn't completed
+// registration (POST /user/me).
+func NotRegistered(message string) *AppError {
+	return &AppError{Status: http.StatusForbidden, Code: CodeNotRegistered, Message: message}
 }
 
 func NotFound(message string) *AppError {

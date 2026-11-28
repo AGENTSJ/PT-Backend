@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"pt/core/auth"
 	"pt/core/config"
 	"pt/core/httpx"
 	"pt/core/logger"
@@ -41,6 +42,11 @@ func run() error {
 	}
 	defer db.Main.Close()
 	logger.Success("connected to database")
+
+	if err := auth.InitAuth0(ctx, cfg.Auth0Domain, cfg.Auth0Audience); err != nil {
+		return err
+	}
+	logger.Success("auth: Auth0 tokens", "domain", cfg.Auth0Domain, "audience", cfg.Auth0Audience)
 	var router = GetMainRoutes()
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,

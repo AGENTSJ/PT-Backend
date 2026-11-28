@@ -10,9 +10,8 @@
 //	}
 //	foods, err := c.nutritionService.ListFoods(r.Context(), authUser.ID, search)
 //
-// Today the middleware is user.Authenticate, which loads the user named by the
-// X-User-ID header. It will be replaced by JWT verification, which fills the
-// same AuthUser from the token's claims, so controllers don't change.
+// The middleware is user.Authenticate. It verifies the Auth0 bearer token
+// (see token.go) and loads the user whose auth_id is the token's subject.
 package auth
 
 import (

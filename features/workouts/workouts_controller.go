@@ -234,10 +234,16 @@ func (c *WorkoutsController) ListSets(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
-	workoutID, err := httpx.QueryInt64(r, "workoutId")
-	if err != nil {
-		httpx.Fail(w, err)
-		return
+	// workoutId is optional: without it every set of the user is returned, so
+	// the app can compute fatigue and progression in one request.
+	var workoutID *int64
+	if r.URL.Query().Has("workoutId") {
+		id, err := httpx.QueryInt64(r, "workoutId")
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		workoutID = &id
 	}
 	sets, err := c.workoutsService.ListSets(r.Context(), authUser.ID, workoutID)
 	if err != nil {

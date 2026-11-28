@@ -2,13 +2,26 @@ package user
 
 import "net/http"
 
-var userRoutes = http.NewServeMux()
+var userMeRoutes = http.NewServeMux()
 
-// GetUserRoutes wires the user feature's repository, service, controller and routes.
-func GetUserRoutes() *http.ServeMux {
+// GetUserMeRoutes serves the signed-in user's own routes. Mount it behind
+// Authenticate.
+func GetUserMeRoutes() *http.ServeMux {
 	userController := NewUserController(NewUserService(NewUserRepository()))
 
-	userRoutes.HandleFunc("POST /users", userController.Create)
-	userRoutes.HandleFunc("GET /users/{id}", userController.Get)
-	return userRoutes
+	userMeRoutes.HandleFunc("GET /me", userController.GetMe)
+	userMeRoutes.HandleFunc("PUT /me", userController.UpdateMe)
+	return userMeRoutes
+}
+
+var userRegisterRoutes = http.NewServeMux()
+
+// GetUserRegisterRoutes serves POST /me, which creates the signed-in Auth0
+// account's user. Mount it behind RequireToken: the caller has a valid token
+// but isn't registered yet, so Authenticate would reject it.
+func GetUserRegisterRoutes() *http.ServeMux {
+	userController := NewUserController(NewUserService(NewUserRepository()))
+
+	userRegisterRoutes.HandleFunc("POST /me", userController.Register)
+	return userRegisterRoutes
 }

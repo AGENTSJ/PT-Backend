@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -15,6 +16,11 @@ type Config struct {
 	Port        string
 	DatabaseURL string // e.g. postgres://user:pass@localhost:5432/pt?sslmode=disable
 	LogLevel    string // debug | info | success | warn | error
+
+	// Auth0Domain (e.g. dev-xxxx.us.auth0.com) and Auth0Audience (the API
+	// identifier) are where access tokens must come from. Both are required.
+	Auth0Domain   string
+	Auth0Audience string
 }
 
 // Load reads .env from the working directory if it exists, then reads the
@@ -29,9 +35,15 @@ func Load() (*Config, error) {
 		Port:        getEnv("PORT", "8080"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		LogLevel:    getEnv("LOG_LEVEL", "debug"),
+
+		Auth0Domain:   strings.TrimSuffix(strings.TrimPrefix(os.Getenv("AUTH0_DOMAIN"), "https://"), "/"),
+		Auth0Audience: os.Getenv("AUTH0_AUDIENCE"),
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
+	}
+	if cfg.Auth0Domain == "" || cfg.Auth0Audience == "" {
+		return nil, errors.New("AUTH0_DOMAIN and AUTH0_AUDIENCE are required")
 	}
 	return cfg, nil
 }

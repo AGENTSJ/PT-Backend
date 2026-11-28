@@ -23,6 +23,15 @@ environment take priority over `.env`, so production can set them directly.
 | `PORT`         | no       | `8080`        |                                                        |
 | `APP_ENV`      | no       | `development` | `production` switches logs to JSON                     |
 | `LOG_LEVEL`    | no       | `debug`       | `debug`, `info`, `success`, `warn`, `error`            |
+| `AUTH0_DOMAIN` | yes      |               | Auth0 tenant, e.g. `dev-xxxx.us.auth0.com`             |
+| `AUTH0_AUDIENCE` | yes    |               | The Auth0 API identifier, e.g. `https://api.performancetracker.app` |
+
+### Auth
+
+Requests carry `Authorization: Bearer <Auth0 access token>`. The token must be
+RS256, signed by the tenant (keys from `https://<domain>/.well-known/jwks.json`,
+cached and refreshed), with issuer `https://<domain>/`, the audience above, and
+not expired. The caller is the user whose `auth_id` is the token's `sub`.
 
 goose reads its `GOOSE_*` settings from the same `.env`. Copy the example and
 fill in your database URL (both `DATABASE_URL` and `GOOSE_DBSTRING`):
@@ -73,18 +82,20 @@ Run `goose redo` before you commit a new migration to test its Down section.
 ## API
 
 `/nutrition`, `/user-physical-profile`, `/journey-and-goals`, `/workouts`, `/sets`,
-`/fatigue`, `/routines`, `/sessions` and `/advices` routes are behind `user.Authenticate`, which puts the caller's
+`/fatigue`, `/routines`, `/sessions`, `/advices`, `/activity` and `/user/me` routes are behind `user.Authenticate`, which puts the caller's
 `auth.AuthUser` (id, authId, name, email, role) in the request context;
-controllers read it with `auth.UserFromRequest(r)`. Until JWT verification is
-added, the middleware loads that user from an `X-User-ID` header (401 if it is
-missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
-`BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
+controllers read it with `auth.UserFromRequest(r)` (see Auth above). A
+missing or invalid token is `401 UNAUTHORIZED`, and a valid token whose `sub`
+has no user yet is `403 USER_NOT_REGISTERED`: the client then shows profile
+completion and calls `POST /user/me`. Dates are `yyyy-MM-dd`. `{mealCode}` is
+one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 
 | Method | Path                                                       | Description                                                            |
 | ------ | ---------------------------------------------------------- | ---------------------------------------------------------------------- |
 | GET    | `/health`                                                  | Liveness plus a database ping                                          |
-| POST   | `/user/users`                                              | Create a user                                                          |
-| GET    | `/user/users/{id}`                                         | Get a user                                                             |
+| POST   | `/user/me`                                                 | Register the token's login as a user, `{name, email, gender, dateOfBirth}`; `authId` is the token's `sub`. Needs a valid token, not a registered user. 409 if already registered or the email is taken |
+| GET    | `/user/me`                                                 | The signed-in user (authenticated)                                     |
+| PUT    | `/user/me`                                                 | Update the signed-in user's `{name, gender, dateOfBirth}` (authenticated) |
 | POST   | `/nutrition/foods`                                         | Add a food (servings, macros and micros per 100 g) to the catalog      |
 | GET    | `/nutrition/foods?search=`                                 | List active foods, or search them by name                              |
 | GET    | `/nutrition/foods/{id}`                                    | Get a food                                                             |
@@ -106,9 +117,12 @@ missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
 | POST   | `/journey-and-goals/journeys`                              | Start a journey `{startDate}` against the active goal (one at a time)  |
 | GET    | `/journey-and-goals/journeys`                              | All journeys, most recently started first, with goal and start physical profile |
 | GET    | `/journey-and-goals/journeys/active`                       | The ongoing journey (`null` if none)                                   |
+| POST   | `/journey-and-goals/journeys/active/log`                   | Sync `{days:[{date, steps}]}` and return the ongoing journey with fresh progress |
 | POST   | `/journey-and-goals/journeys/{id}/stop`                    | End as `Failed` with `{tillDate, stoppingReason}`                      |
 | POST   | `/journey-and-goals/journeys/{id}/complete`                | End as `Succeeded` with `{tillDate}`                                   |
 | DELETE | `/journey-and-goals/journeys/{id}`                         | Remove an ended journey                                                |
+| POST   | `/activity/steps/sync`                                     | Save `{days:[{date, steps}]}` (1–366 distinct dates); overwrites those dates |
+| GET    | `/activity/steps?from=&to=`                                | Synced steps per date in a range (max 366 days), oldest first          |
 | POST   | `/workouts`                                                | Add a custom workout `{name, description, imageUrl, volumes:[{muscleCode, volume}]}` |
 | GET    | `/workouts?search=`                                        | Active default + custom workouts (with volumes, `activeSetCount`), or search by name |
 | GET    | `/workouts/{id}`                                           | Workout with your `note` and `percentageDrop`                          |
@@ -118,7 +132,7 @@ missing or unknown). Dates are `yyyy-MM-dd`. `{mealCode}` is one of
 | PUT    | `/workouts/{id}/percentage-drop`                           | Save `{percentageDrop}` (0 to <100)                                     |
 | DELETE | `/workouts/{id}/percentage-drop`                           | Back to the app default (`percentageDrop` null)                        |
 | POST   | `/sets`                                                    | Add a set `{workoutId, value}` (kg); weights are unique per workout   |
-| GET    | `/sets?workoutId=`                                         | Your sets of a workout, lightest first, with logs and `pr`             |
+| GET    | `/sets?workoutId=`                                         | Your sets of a workout, lightest first, with logs and `pr`; without `workoutId`, all your sets (by workout) |
 | PUT    | `/sets/{id}`                                               | Enable or disable a set `{isActive}`                                   |
 | DELETE | `/sets/{id}`                                               | Remove a set and its logs                                              |
 | PUT    | `/sets/{id}/logs/{date}`                                   | Log `{value}` reps on that date (one per set per date; replaces); returns the set |

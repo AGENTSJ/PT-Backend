@@ -28,12 +28,22 @@ type User struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 }
 
-// CreateUserRequest has no role: new users are always auth.RoleUser, so a
-// client can't make itself an admin.
-type CreateUserRequest struct {
+// RegisterUserRequest is the body of POST /user/me. There's no authId: it is
+// the verified token's subject, so a client can't register as someone else.
+// There's no role either: new users are always auth.RoleUser, so a client
+// can't make itself an admin.
+type RegisterUserRequest struct {
 	Name   string `json:"name"   validate:"notblank,max=100"`
 	Email  string `json:"email"  validate:"notblank,email,max=254"`
-	AuthID string `json:"authId" validate:"notblank,max=128"`
+	Gender Gender `json:"gender" validate:"oneof=male female other"`
+	// DateOfBirth is yyyy-MM-dd and must be in the past.
+	DateOfBirth string `json:"dateOfBirth" validate:"notblank,datetime=2006-01-02"`
+}
+
+// UpdateUserRequest replaces the editable details of the signed-in user.
+// Email and AuthID come from the auth provider and can't be changed here.
+type UpdateUserRequest struct {
+	Name   string `json:"name"   validate:"notblank,max=100"`
 	Gender Gender `json:"gender" validate:"oneof=male female other"`
 	// DateOfBirth is yyyy-MM-dd and must be in the past.
 	DateOfBirth string `json:"dateOfBirth" validate:"notblank,datetime=2006-01-02"`

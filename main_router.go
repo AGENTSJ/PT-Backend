@@ -17,7 +17,11 @@ var mainRouter = http.NewServeMux()
 
 func GetMainRoutes() *http.ServeMux {
 	mainRouter.Handle("/", apphealth.GetAppHealthRouter())
-	mainRouter.Handle("/user/", http.StripPrefix("/user", user.GetUserRoutes()))
+	// The signed-in user's own routes.
+	mainRouter.Handle("/user/me", user.Authenticate(http.StripPrefix("/user", user.GetUserMeRoutes())))
+	// More specific than "/user/me" (it names a method): registration needs a
+	// valid token but no registered user.
+	mainRouter.Handle("POST /user/me", user.RequireToken(http.StripPrefix("/user", user.GetUserRegisterRoutes())))
 	mainRouter.Handle("/nutrition/", user.Authenticate(http.StripPrefix("/nutrition", nutrition.GetNutritionRoutes())))
 	mainRouter.Handle("/user-physical-profile/", user.Authenticate(http.StripPrefix("/user-physical-profile", userphysicalprofile.GetUserPhysicalProfileRoutes())))
 	mainRouter.Handle("/journey-and-goals/", user.Authenticate(http.StripPrefix("/journey-and-goals", journeyandgoals.GetJourneyAndGoalsRoutes())))

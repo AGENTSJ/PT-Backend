@@ -36,3 +36,30 @@ func (r *UserRepository) GetByID(ctx context.Context, id int64) (*User, error) {
 	}
 	return &u, nil
 }
+
+// GetByAuthID finds the user registered for an Auth0 subject. None is NotFound.
+func (r *UserRepository) GetByAuthID(ctx context.Context, authID string) (*User, error) {
+	var u User
+	err := db.Main.QueryRow(ctx,
+		`SELECT id, name, email, auth_id, role, gender, date_of_birth, created_at FROM users WHERE auth_id = $1`, authID,
+	).Scan(&u.ID, &u.Name, &u.Email, &u.AuthID, &u.Role, &u.Gender, &u.DateOfBirth, &u.CreatedAt)
+	if err != nil {
+		return nil, apperror.FromDB(err, "User")
+	}
+	return &u, nil
+}
+
+// Update saves u's name, gender and date of birth. An unknown user is NotFound.
+func (r *UserRepository) Update(ctx context.Context, u *User) error {
+	tag, err := db.Main.Exec(ctx,
+		`UPDATE users SET name = $2, gender = $3, date_of_birth = $4 WHERE id = $1`,
+		u.ID, u.Name, u.Gender, u.DateOfBirth,
+	)
+	if err != nil {
+		return apperror.FromDB(err, "User")
+	}
+	if tag.RowsAffected() == 0 {
+		return apperror.NotFound("User not found")
+	}
+	return nil
+}

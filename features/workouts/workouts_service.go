@@ -139,7 +139,9 @@ func (s *WorkoutsService) CreateSet(ctx context.Context, userID int64, req Creat
 }
 
 // ListSets returns the user's sets of a workout with their logs and PR.
-func (s *WorkoutsService) ListSets(ctx context.Context, userID, workoutID int64) ([]*WorkoutSet, error) {
+// ListSets returns the user's sets of workoutID, or all their sets when
+// workoutID is nil.
+func (s *WorkoutsService) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
 	return s.workoutsRepo.ListSets(ctx, userID, workoutID)
 }
 

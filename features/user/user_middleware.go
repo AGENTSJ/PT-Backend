@@ -3,33 +3,31 @@ package user
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"pt/core/apperror"
 	"pt/core/auth"
 	"pt/core/httpx"
 )
 
-// Authenticate puts the caller's auth.AuthUser in the request context and
-// rejects the request with 401 if there is none.
-//
-// Temporary: it loads the user named by the X-User-ID header. It will be
-// replaced by JWT verification, which builds the same AuthUser from the
-// token's claims without a database lookup.
+// Authenticate verifies the request's Auth0 bearer token, loads the user
+// whose auth_id is the token's subject, and puts the caller's auth.AuthUser
+// in the request context. An invalid token is 401 UNAUTHORIZED; a valid token
+// with no user yet is 403 USER_NOT_REGISTERED (the client then calls
+// POST /user/me).
 func Authenticate(next http.Handler) http.Handler {
 	userService := NewUserService(NewUserRepository())
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.Header.Get("X-User-ID"), 10, 64)
-		if err != nil || id <= 0 {
-			httpx.Fail(w, apperror.Unauthorized("Missing or invalid X-User-ID header"))
+		subject, err := auth.SubjectFromRequest(r)
+		if err != nil {
+			httpx.Fail(w, err)
 			return
 		}
 
-		u, err := userService.GetByID(r.Context(), id)
+		u, err := userService.GetByAuthID(r.Context(), subject)
 		var appErr *apperror.AppError
 		if errors.As(err, &appErr) && appErr.Code == apperror.CodeNotFound {
-			httpx.Fail(w, apperror.Unauthorized("Unknown user"))
+			httpx.Fail(w, apperror.NotRegistered("Complete registration first"))
 			return
 		}
 		if err != nil {
@@ -39,5 +37,19 @@ func Authenticate(next http.Handler) http.Handler {
 
 		authUser := &auth.AuthUser{ID: u.ID, AuthID: u.AuthID, Name: u.Name, Email: u.Email, Role: u.Role}
 		next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), authUser)))
+	})
+}
+
+// RequireToken lets through requests with a valid Auth0 token, whether or not
+// its user is registered, and puts the token's subject in the context (read it
+// with auth.SubjectFromContext). It guards POST /user/me.
+func RequireToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subject, err := auth.SubjectFromRequest(r)
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(auth.WithSubject(r.Context(), subject)))
 	})
 }
