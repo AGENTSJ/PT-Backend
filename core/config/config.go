@@ -18,7 +18,8 @@ type Config struct {
 	LogLevel    string // debug | info | success | warn | error
 
 	// Auth0Domain (e.g. dev-xxxx.us.auth0.com) and Auth0Audience (the API
-	// identifier) are where access tokens must come from. Both are required.
+	// identifier) are where access tokens must come from. Both are required
+	// to run the server, not to run migrations.
 	Auth0Domain   string
 	Auth0Audience string
 }
@@ -41,9 +42,6 @@ func Load() (*Config, error) {
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
-	}
-	if cfg.Auth0Domain == "" || cfg.Auth0Audience == "" {
-		return nil, errors.New("AUTH0_DOMAIN and AUTH0_AUDIENCE are required")
 	}
 	return cfg, nil
 }

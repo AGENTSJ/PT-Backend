@@ -19,12 +19,19 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		logger.Error("server stopped", "error", err)
+		logger.Error("exited with error", "error", err)
 		os.Exit(1)
 	}
 }
 
 func run() error {
+	// "server migrate [goose command]" runs migrations and exits; no
+	// arguments starts the API server.
+	migrate := len(os.Args) > 1
+	if migrate && os.Args[1] != "migrate" {
+		return fmt.Errorf("unknown command %q (want: migrate)", os.Args[1])
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -42,6 +49,14 @@ func run() error {
 	}
 	defer db.Main.Close()
 	logger.Success("connected to database")
+
+	if migrate {
+		if err := db.Migrate(ctx, os.Args[2:]); err != nil {
+			return err
+		}
+		logger.Success("migrations done")
+		return nil
+	}
 
 	if err := auth.InitAuth0(ctx, cfg.Auth0Domain, cfg.Auth0Audience); err != nil {
 		return err

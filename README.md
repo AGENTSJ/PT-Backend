@@ -48,14 +48,27 @@ cp .env.example .env
    This starts the `db` container (port `MSSQL_PORT`, default 1433) and
    creates `MSSQL_DB`. Against your own SQL Server instead, run
    `CREATE DATABASE pt` with its default case-insensitive collation.
-2. Apply migrations: `goose up`
+2. Apply migrations: `go run . migrate` (or `goose up`)
 3. Start the server from the repo root: `go run .`
 4. Check it: `curl http://localhost:8080/health`
 
 ## Migrations
 
 Migration files live in `db/migrations/`. Run every goose command from the repo
-root so it picks up `.env`. The app never runs migrations on startup.
+root so it picks up `.env`. The server never runs migrations on startup.
+
+The binary can also run them itself, from migrations compiled into it, using
+`DATABASE_URL`. This is how to migrate from the Docker image, which has no goose
+CLI or `.sql` files:
+
+```sh
+go run . migrate                 # goose up
+go run . migrate status          # any goose command and its arguments
+docker run --rm -e DATABASE_URL=... <image> migrate
+```
+
+With no arguments the binary starts the server as before. Migrate mode doesn't
+need the Auth0 settings.
 
 Create a migration (`-s` gives sequential numbers such as `00002_...`):
 

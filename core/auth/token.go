@@ -25,6 +25,9 @@ var (
 // Auth0 is unreachable: the keys are fetched again in the background and when
 // a token names a key that isn't cached yet.
 func InitAuth0(ctx context.Context, domain, audience string) error {
+	if domain == "" || audience == "" {
+		return errors.New("AUTH0_DOMAIN and AUTH0_AUDIENCE are required")
+	}
 	keys, err := keyfunc.NewDefaultCtx(ctx, []string{"https://" + domain + "/.well-known/jwks.json"})
 	if err != nil {
 		return fmt.Errorf("auth0 jwks: %w", err)
