@@ -9,8 +9,9 @@ import (
 
 var appHealthRoutes = http.NewServeMux()
 
-func GetAppHealthRouter() *http.ServeMux {
-	appHealthRoutes.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+// GetAppHealthRoutes serves /health (mounted at "/health").
+func GetAppHealthRoutes() *http.ServeMux {
+	appHealthRoutes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if err := db.Main.Ping(r.Context()); err != nil {
 			httpx.Fail(w, apperror.Unavailable("Database unavailable").Wrap(err))
 			return

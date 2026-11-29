@@ -26,15 +26,36 @@ description: Coding standards for the pt_backend Go service. Use whenever writin
   - `<feature>_repository.go`: all SQL
   - `<feature>_service.go`: business logic
   - `<feature>_controller.go`: HTTP handlers
-  - `<feature>_router.go`: `Register<Feature>Routes(mux)`
+  - `<feature>_router.go`: one `Get<Resource>Routes()` mux per top-level path
+    the feature owns (workouts has `GetWorkoutsRoutes`, `GetSetsRoutes`,
+    `GetFatigueRoutes`). Routes are written without the prefix:
+    `"POST /{$}"` is the bare path, `"GET /{id}"` is `/<prefix>/{id}`.
+- `main_router.go` holds only one line per top-level path:
+  `httpx.Mount(mainRouter, "/routines", user.Authenticate(...))`. `Mount`
+  strips the prefix and serves both `/routines` and `/routines/`. Don't use
+  `http.StripPrefix` directly, because a bare-prefix request gets redirected to `/`.
+  The user router applies `RequireToken`/`Authenticate` per route itself.
 - Leave the top-level `models/` folder alone unless asked.
 
 ## Naming
 
-- Prefix types, constructors and fields with the feature name, even though Go
-  would allow shorter names: `FoodService`, `NewFoodRepository`,
-  `RegisterFoodRoutes`, fields `foodRepo`, `foodService`, local var
-  `foodController`. Names should show where you are.
+- Prefix types, variables and fields with the feature name, even though Go
+  would allow shorter names: `FoodService`, `FoodServiceInstance`,
+  `GetFoodRoutes`, fields `foodRepo`, `foodService`. Names should show where
+  you are.
+
+## Single instances
+
+- Each repository, service and controller exists exactly once, as a
+  package-level variable next to its type. No `NewX` constructors.
+  ```go
+  var foodRepository = &FoodRepository{}                               // unexported
+  var FoodServiceInstance = &FoodService{foodRepo: foodRepository}     // exported
+  var FoodControllerInstance = &FoodController{foodService: FoodServiceInstance}
+  ```
+- A feature that needs another feature's service imports that instance
+  (`activity.ActivityServiceInstance`); it never builds its own. Routers and
+  middleware use the instances too.
 
 ## Layers
 

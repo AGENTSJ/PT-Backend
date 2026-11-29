@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+
+	"pt/core/httpx"
 	"pt/features/activity"
 	"pt/features/advices"
 	apphealth "pt/features/app_health"
@@ -15,34 +17,23 @@ import (
 
 var mainRouter = http.NewServeMux()
 
+// GetMainRoutes mounts one router per top-level path. Each router gets its
+// requests with the prefix stripped and handles everything under it.
 func GetMainRoutes() *http.ServeMux {
-	mainRouter.Handle("/", apphealth.GetAppHealthRouter())
-	// The signed-in user's own routes.
-	mainRouter.Handle("/user/me", user.Authenticate(http.StripPrefix("/user", user.GetUserMeRoutes())))
-	// More specific than "/user/me" (it names a method): registration needs a
-	// valid token but no registered user.
-	mainRouter.Handle("POST /user/me", user.RequireToken(http.StripPrefix("/user", user.GetUserRegisterRoutes())))
-	mainRouter.Handle("/nutrition/", user.Authenticate(http.StripPrefix("/nutrition", nutrition.GetNutritionRoutes())))
-	mainRouter.Handle("/user-physical-profile/", user.Authenticate(http.StripPrefix("/user-physical-profile", userphysicalprofile.GetUserPhysicalProfileRoutes())))
-	mainRouter.Handle("/journey-and-goals/", user.Authenticate(http.StripPrefix("/journey-and-goals", journeyandgoals.GetJourneyAndGoalsRoutes())))
-	mainRouter.Handle("/activity/", user.Authenticate(http.StripPrefix("/activity", activity.GetActivityRoutes())))
+	httpx.Mount(mainRouter, "/health", apphealth.GetAppHealthRoutes())
+	// The user router guards each route itself: registration needs a token but
+	// no registered user.
+	httpx.Mount(mainRouter, "/user", user.GetUserRoutes())
 
-	// These features own top-level paths, so they are mounted without a prefix.
-	// Each is registered at "/x" and "/x/": with only "/x/", a POST /x would be
-	// redirected.
-	workoutsHandler := user.Authenticate(workouts.GetWorkoutsRoutes())
-	mainRouter.Handle("/workouts", workoutsHandler)
-	mainRouter.Handle("/workouts/", workoutsHandler)
-	mainRouter.Handle("/sets", workoutsHandler)
-	mainRouter.Handle("/sets/", workoutsHandler)
-	mainRouter.Handle("/fatigue", workoutsHandler)
-	routinesAndSessionsHandler := user.Authenticate(routinesandsessions.GetRoutinesAndSessionsRoutes())
-	mainRouter.Handle("/routines", routinesAndSessionsHandler)
-	mainRouter.Handle("/routines/", routinesAndSessionsHandler)
-	mainRouter.Handle("/sessions", routinesAndSessionsHandler)
-	mainRouter.Handle("/sessions/", routinesAndSessionsHandler)
-	advicesHandler := user.Authenticate(advices.GetAdvicesRoutes())
-	mainRouter.Handle("/advices", advicesHandler)
-	mainRouter.Handle("/advices/", advicesHandler)
+	httpx.Mount(mainRouter, "/nutrition", user.Authenticate(nutrition.GetNutritionRoutes()))
+	httpx.Mount(mainRouter, "/user-physical-profile", user.Authenticate(userphysicalprofile.GetUserPhysicalProfileRoutes()))
+	httpx.Mount(mainRouter, "/journey-and-goals", user.Authenticate(journeyandgoals.GetJourneyAndGoalsRoutes()))
+	httpx.Mount(mainRouter, "/activity", user.Authenticate(activity.GetActivityRoutes()))
+	httpx.Mount(mainRouter, "/workouts", user.Authenticate(workouts.GetWorkoutsRoutes()))
+	httpx.Mount(mainRouter, "/sets", user.Authenticate(workouts.GetSetsRoutes()))
+	httpx.Mount(mainRouter, "/fatigue", user.Authenticate(workouts.GetFatigueRoutes()))
+	httpx.Mount(mainRouter, "/routines", user.Authenticate(routinesandsessions.GetRoutinesRoutes()))
+	httpx.Mount(mainRouter, "/sessions", user.Authenticate(routinesandsessions.GetSessionsRoutes()))
+	httpx.Mount(mainRouter, "/advices", user.Authenticate(advices.GetAdvicesRoutes()))
 	return mainRouter
 }
