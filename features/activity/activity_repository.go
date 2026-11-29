@@ -15,9 +15,8 @@ import (
 // scoped to one user.
 type ActivityRepository struct{}
 
-func NewActivityRepository() *ActivityRepository {
-	return &ActivityRepository{}
-}
+// activityRepository is the one ActivityRepository the app uses.
+var activityRepository = &ActivityRepository{}
 
 // UpsertSteps saves the steps of each of userID's activities, overwriting
 // days that are already stored, and fills in their ID and UpdatedAt. Dates

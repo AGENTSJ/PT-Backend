@@ -15,9 +15,8 @@ type UserPhysicalProfileController struct {
 	userPhysicalProfileService *UserPhysicalProfileService
 }
 
-func NewUserPhysicalProfileController(userPhysicalProfileService *UserPhysicalProfileService) *UserPhysicalProfileController {
-	return &UserPhysicalProfileController{userPhysicalProfileService: userPhysicalProfileService}
-}
+// UserPhysicalProfileControllerInstance is the one UserPhysicalProfileController the app uses.
+var UserPhysicalProfileControllerInstance = &UserPhysicalProfileController{userPhysicalProfileService: UserPhysicalProfileServiceInstance}
 
 func (c *UserPhysicalProfileController) CreatePhysicalProfile(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)

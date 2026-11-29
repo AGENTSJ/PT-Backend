@@ -17,9 +17,8 @@ import (
 // if it touches several tables it handles the transaction itself.
 type WorkoutsRepository struct{}
 
-func NewWorkoutsRepository() *WorkoutsRepository {
-	return &WorkoutsRepository{}
-}
+// workoutsRepository is the one WorkoutsRepository the app uses.
+var workoutsRepository = &WorkoutsRepository{}
 
 // likeEscaper escapes LIKE wildcards so a search term matches literally.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)

@@ -14,9 +14,8 @@ import (
 // user.
 type AdvicesRepository struct{}
 
-func NewAdvicesRepository() *AdvicesRepository {
-	return &AdvicesRepository{}
-}
+// advicesRepository is the one AdvicesRepository the app uses.
+var advicesRepository = &AdvicesRepository{}
 
 const adviceColumns = `id, user_id, title, description, conditions, category, status, created_at`
 

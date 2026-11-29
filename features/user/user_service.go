@@ -15,9 +15,9 @@ type UserService struct {
 	userRepo *UserRepository
 }
 
-func NewUserService(userRepo *UserRepository) *UserService {
-	return &UserService{userRepo: userRepo}
-}
+// UserServiceInstance is the one UserService the app uses; other features
+// import it instead of building their own.
+var UserServiceInstance = &UserService{userRepo: userRepository}
 
 // Register creates a regular user (auth.RoleUser) for authID, the verified
 // Auth0 subject. Emails are stored in lower case, so the same address can't

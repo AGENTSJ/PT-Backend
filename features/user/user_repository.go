@@ -11,9 +11,8 @@ import (
 // UserRepository holds all SQL for the user feature.
 type UserRepository struct{}
 
-func NewUserRepository() *UserRepository {
-	return &UserRepository{}
-}
+// userRepository is the one UserRepository the app uses.
+var userRepository = &UserRepository{}
 
 // Create saves u and fills in its ID and CreatedAt. A taken email or auth ID
 // is a Conflict.

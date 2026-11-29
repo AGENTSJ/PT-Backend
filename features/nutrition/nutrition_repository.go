@@ -18,9 +18,8 @@ import (
 // handles the transaction itself, so callers never see one.
 type NutritionRepository struct{}
 
-func NewNutritionRepository() *NutritionRepository {
-	return &NutritionRepository{}
-}
+// nutritionRepository is the one NutritionRepository the app uses.
+var nutritionRepository = &NutritionRepository{}
 
 // likeEscaper escapes LIKE wildcards so a search term matches literally.
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)

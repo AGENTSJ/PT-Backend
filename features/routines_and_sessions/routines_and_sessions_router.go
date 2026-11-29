@@ -1,30 +1,21 @@
 package routinesandsessions
 
-import (
-	"net/http"
-
-	"pt/features/workouts"
-)
+import "net/http"
 
 var routinesAndSessionsRoutes = http.NewServeMux()
 
-// GetRoutinesAndSessionsRoutes wires the routines-and-sessions feature's
-// repository, service, controller and routes. Paths are full (mounted
-// without a prefix).
+// GetRoutinesAndSessionsRoutes registers the feature's routes on its controller instance.
 func GetRoutinesAndSessionsRoutes() *http.ServeMux {
-	workoutsService := workouts.NewWorkoutsService(workouts.NewWorkoutsRepository())
-	routinesAndSessionsController := NewRoutinesAndSessionsController(NewRoutinesAndSessionsService(NewRoutinesAndSessionsRepository(), workoutsService))
+	routinesAndSessionsRoutes.HandleFunc("POST /routines", RoutinesAndSessionsControllerInstance.CreateRoutine)
+	routinesAndSessionsRoutes.HandleFunc("GET /routines", RoutinesAndSessionsControllerInstance.ListRoutines)
+	routinesAndSessionsRoutes.HandleFunc("PUT /routines/order", RoutinesAndSessionsControllerInstance.ReorderRoutines)
+	routinesAndSessionsRoutes.HandleFunc("GET /routines/{id}", RoutinesAndSessionsControllerInstance.GetRoutine)
+	routinesAndSessionsRoutes.HandleFunc("PUT /routines/{id}", RoutinesAndSessionsControllerInstance.UpdateRoutine)
+	routinesAndSessionsRoutes.HandleFunc("DELETE /routines/{id}", RoutinesAndSessionsControllerInstance.DeleteRoutine)
 
-	routinesAndSessionsRoutes.HandleFunc("POST /routines", routinesAndSessionsController.CreateRoutine)
-	routinesAndSessionsRoutes.HandleFunc("GET /routines", routinesAndSessionsController.ListRoutines)
-	routinesAndSessionsRoutes.HandleFunc("PUT /routines/order", routinesAndSessionsController.ReorderRoutines)
-	routinesAndSessionsRoutes.HandleFunc("GET /routines/{id}", routinesAndSessionsController.GetRoutine)
-	routinesAndSessionsRoutes.HandleFunc("PUT /routines/{id}", routinesAndSessionsController.UpdateRoutine)
-	routinesAndSessionsRoutes.HandleFunc("DELETE /routines/{id}", routinesAndSessionsController.DeleteRoutine)
-
-	routinesAndSessionsRoutes.HandleFunc("GET /sessions", routinesAndSessionsController.ListSessions)
-	routinesAndSessionsRoutes.HandleFunc("GET /sessions/{date}", routinesAndSessionsController.GetSession)
-	routinesAndSessionsRoutes.HandleFunc("POST /sessions/{date}/workouts", routinesAndSessionsController.AddSessionWorkouts)
-	routinesAndSessionsRoutes.HandleFunc("DELETE /sessions/{date}/workouts/{workoutId}", routinesAndSessionsController.RemoveSessionWorkout)
+	routinesAndSessionsRoutes.HandleFunc("GET /sessions", RoutinesAndSessionsControllerInstance.ListSessions)
+	routinesAndSessionsRoutes.HandleFunc("GET /sessions/{date}", RoutinesAndSessionsControllerInstance.GetSession)
+	routinesAndSessionsRoutes.HandleFunc("POST /sessions/{date}/workouts", RoutinesAndSessionsControllerInstance.AddSessionWorkouts)
+	routinesAndSessionsRoutes.HandleFunc("DELETE /sessions/{date}/workouts/{workoutId}", RoutinesAndSessionsControllerInstance.RemoveSessionWorkout)
 	return routinesAndSessionsRoutes
 }

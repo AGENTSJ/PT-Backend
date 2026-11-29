@@ -17,9 +17,9 @@ type ActivityService struct {
 	activityRepo *ActivityRepository
 }
 
-func NewActivityService(activityRepo *ActivityRepository) *ActivityService {
-	return &ActivityService{activityRepo: activityRepo}
-}
+// ActivityServiceInstance is the one ActivityService the app uses; other features
+// import it instead of building their own.
+var ActivityServiceInstance = &ActivityService{activityRepo: activityRepository}
 
 // SyncSteps saves the step totals the client sends, one per date, overwriting
 // what is stored for those dates. It returns the saved activities in request

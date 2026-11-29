@@ -13,9 +13,8 @@ type AdvicesController struct {
 	advicesService *AdvicesService
 }
 
-func NewAdvicesController(advicesService *AdvicesService) *AdvicesController {
-	return &AdvicesController{advicesService: advicesService}
-}
+// AdvicesControllerInstance is the one AdvicesController the app uses.
+var AdvicesControllerInstance = &AdvicesController{advicesService: AdvicesServiceInstance}
 
 func (c *AdvicesController) CreateAdvice(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)

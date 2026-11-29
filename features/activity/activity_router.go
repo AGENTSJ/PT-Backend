@@ -4,12 +4,9 @@ import "net/http"
 
 var activityRoutes = http.NewServeMux()
 
-// GetActivityRoutes wires the activity feature's repository, service,
-// controller and routes.
+// GetActivityRoutes registers the feature's routes on its controller instance.
 func GetActivityRoutes() *http.ServeMux {
-	activityController := NewActivityController(NewActivityService(NewActivityRepository()))
-
-	activityRoutes.HandleFunc("POST /steps/sync", activityController.SyncSteps)
-	activityRoutes.HandleFunc("GET /steps", activityController.ListActivities)
+	activityRoutes.HandleFunc("POST /steps/sync", ActivityControllerInstance.SyncSteps)
+	activityRoutes.HandleFunc("GET /steps", ActivityControllerInstance.ListActivities)
 	return activityRoutes
 }

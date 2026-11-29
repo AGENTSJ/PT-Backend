@@ -4,27 +4,24 @@ import "net/http"
 
 var workoutsRoutes = http.NewServeMux()
 
-// GetWorkoutsRoutes wires the workouts feature's repository, service,
-// controller and routes. Paths are full (mounted without a prefix).
+// GetWorkoutsRoutes registers the feature's routes on its controller instance.
 func GetWorkoutsRoutes() *http.ServeMux {
-	workoutsController := NewWorkoutsController(NewWorkoutsService(NewWorkoutsRepository()))
+	workoutsRoutes.HandleFunc("POST /workouts", WorkoutsControllerInstance.CreateWorkout)
+	workoutsRoutes.HandleFunc("GET /workouts", WorkoutsControllerInstance.ListWorkouts)
+	workoutsRoutes.HandleFunc("GET /workouts/{id}", WorkoutsControllerInstance.GetWorkout)
+	workoutsRoutes.HandleFunc("PUT /workouts/{id}", WorkoutsControllerInstance.UpdateWorkout)
+	workoutsRoutes.HandleFunc("DELETE /workouts/{id}", WorkoutsControllerInstance.DeleteWorkout)
+	workoutsRoutes.HandleFunc("PUT /workouts/{id}/note", WorkoutsControllerInstance.SaveNote)
+	workoutsRoutes.HandleFunc("PUT /workouts/{id}/percentage-drop", WorkoutsControllerInstance.SetPercentageDrop)
+	workoutsRoutes.HandleFunc("DELETE /workouts/{id}/percentage-drop", WorkoutsControllerInstance.ResetPercentageDrop)
 
-	workoutsRoutes.HandleFunc("POST /workouts", workoutsController.CreateWorkout)
-	workoutsRoutes.HandleFunc("GET /workouts", workoutsController.ListWorkouts)
-	workoutsRoutes.HandleFunc("GET /workouts/{id}", workoutsController.GetWorkout)
-	workoutsRoutes.HandleFunc("PUT /workouts/{id}", workoutsController.UpdateWorkout)
-	workoutsRoutes.HandleFunc("DELETE /workouts/{id}", workoutsController.DeleteWorkout)
-	workoutsRoutes.HandleFunc("PUT /workouts/{id}/note", workoutsController.SaveNote)
-	workoutsRoutes.HandleFunc("PUT /workouts/{id}/percentage-drop", workoutsController.SetPercentageDrop)
-	workoutsRoutes.HandleFunc("DELETE /workouts/{id}/percentage-drop", workoutsController.ResetPercentageDrop)
+	workoutsRoutes.HandleFunc("POST /sets", WorkoutsControllerInstance.CreateSet)
+	workoutsRoutes.HandleFunc("GET /sets", WorkoutsControllerInstance.ListSets)
+	workoutsRoutes.HandleFunc("PUT /sets/{id}", WorkoutsControllerInstance.UpdateSet)
+	workoutsRoutes.HandleFunc("DELETE /sets/{id}", WorkoutsControllerInstance.DeleteSet)
+	workoutsRoutes.HandleFunc("PUT /sets/{id}/logs/{date}", WorkoutsControllerInstance.LogSet)
+	workoutsRoutes.HandleFunc("DELETE /sets/{id}/logs/{date}", WorkoutsControllerInstance.DeleteSetLog)
 
-	workoutsRoutes.HandleFunc("POST /sets", workoutsController.CreateSet)
-	workoutsRoutes.HandleFunc("GET /sets", workoutsController.ListSets)
-	workoutsRoutes.HandleFunc("PUT /sets/{id}", workoutsController.UpdateSet)
-	workoutsRoutes.HandleFunc("DELETE /sets/{id}", workoutsController.DeleteSet)
-	workoutsRoutes.HandleFunc("PUT /sets/{id}/logs/{date}", workoutsController.LogSet)
-	workoutsRoutes.HandleFunc("DELETE /sets/{id}/logs/{date}", workoutsController.DeleteSetLog)
-
-	workoutsRoutes.HandleFunc("GET /fatigue", workoutsController.ListDailyFatigue)
+	workoutsRoutes.HandleFunc("GET /fatigue", WorkoutsControllerInstance.ListDailyFatigue)
 	return workoutsRoutes
 }

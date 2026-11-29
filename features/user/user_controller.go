@@ -13,9 +13,8 @@ type UserController struct {
 	userService *UserService
 }
 
-func NewUserController(userService *UserService) *UserController {
-	return &UserController{userService: userService}
-}
+// UserControllerInstance is the one UserController the app uses.
+var UserControllerInstance = &UserController{userService: UserServiceInstance}
 
 // Register: POST /me. Creates the user for the signed-in Auth0 account; the
 // auth ID is the token's subject, never the body.

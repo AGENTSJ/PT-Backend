@@ -13,9 +13,8 @@ type NutritionController struct {
 	nutritionService *NutritionService
 }
 
-func NewNutritionController(nutritionService *NutritionService) *NutritionController {
-	return &NutritionController{nutritionService: nutritionService}
-}
+// NutritionControllerInstance is the one NutritionController the app uses.
+var NutritionControllerInstance = &NutritionController{nutritionService: NutritionServiceInstance}
 
 func (c *NutritionController) CreateFood(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)

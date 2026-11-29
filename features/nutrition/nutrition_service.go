@@ -25,9 +25,9 @@ type NutritionService struct {
 	nutritionRepo *NutritionRepository
 }
 
-func NewNutritionService(nutritionRepo *NutritionRepository) *NutritionService {
-	return &NutritionService{nutritionRepo: nutritionRepo}
-}
+// NutritionServiceInstance is the one NutritionService the app uses; other features
+// import it instead of building their own.
+var NutritionServiceInstance = &NutritionService{nutritionRepo: nutritionRepository}
 
 // CreateFood adds a custom food of userID to the catalog. Micros must use the
 // unit listed in MicroNutrientUnits, so day totals can add them up.

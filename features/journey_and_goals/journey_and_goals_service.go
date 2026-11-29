@@ -21,9 +21,9 @@ type JourneyAndGoalsService struct {
 	activityService     *activity.ActivityService
 }
 
-func NewJourneyAndGoalsService(journeyAndGoalsRepo *JourneyAndGoalsRepository, activityService *activity.ActivityService) *JourneyAndGoalsService {
-	return &JourneyAndGoalsService{journeyAndGoalsRepo: journeyAndGoalsRepo, activityService: activityService}
-}
+// JourneyAndGoalsServiceInstance is the one JourneyAndGoalsService the app
+// uses. Logging a journey syncs steps through the shared activity service.
+var JourneyAndGoalsServiceInstance = &JourneyAndGoalsService{journeyAndGoalsRepo: journeyAndGoalsRepository, activityService: activity.ActivityServiceInstance}
 
 // ---------------------------------------------------------------------------
 // Goals

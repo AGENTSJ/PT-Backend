@@ -13,9 +13,8 @@ type WorkoutsController struct {
 	workoutsService *WorkoutsService
 }
 
-func NewWorkoutsController(workoutsService *WorkoutsService) *WorkoutsController {
-	return &WorkoutsController{workoutsService: workoutsService}
-}
+// WorkoutsControllerInstance is the one WorkoutsController the app uses.
+var WorkoutsControllerInstance = &WorkoutsController{workoutsService: WorkoutsServiceInstance}
 
 func (c *WorkoutsController) CreateWorkout(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)

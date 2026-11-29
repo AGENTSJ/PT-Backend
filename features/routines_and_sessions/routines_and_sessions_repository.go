@@ -17,9 +17,8 @@ import (
 // workout IDs only; the service loads the workouts.
 type RoutinesAndSessionsRepository struct{}
 
-func NewRoutinesAndSessionsRepository() *RoutinesAndSessionsRepository {
-	return &RoutinesAndSessionsRepository{}
-}
+// routinesAndSessionsRepository is the one RoutinesAndSessionsRepository the app uses.
+var routinesAndSessionsRepository = &RoutinesAndSessionsRepository{}
 
 // ---------------------------------------------------------------------------
 // Routines

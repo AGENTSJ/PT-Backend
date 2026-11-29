@@ -22,9 +22,9 @@ type RoutinesAndSessionsService struct {
 	workoutsService         *workouts.WorkoutsService
 }
 
-func NewRoutinesAndSessionsService(routinesAndSessionsRepo *RoutinesAndSessionsRepository, workoutsService *workouts.WorkoutsService) *RoutinesAndSessionsService {
-	return &RoutinesAndSessionsService{routinesAndSessionsRepo: routinesAndSessionsRepo, workoutsService: workoutsService}
-}
+// RoutinesAndSessionsServiceInstance is the one RoutinesAndSessionsService the
+// app uses. It reads workouts through the shared workouts service.
+var RoutinesAndSessionsServiceInstance = &RoutinesAndSessionsService{routinesAndSessionsRepo: routinesAndSessionsRepository, workoutsService: workouts.WorkoutsServiceInstance}
 
 // ---------------------------------------------------------------------------
 // Routines

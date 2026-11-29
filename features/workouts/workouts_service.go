@@ -18,9 +18,9 @@ type WorkoutsService struct {
 	workoutsRepo *WorkoutsRepository
 }
 
-func NewWorkoutsService(workoutsRepo *WorkoutsRepository) *WorkoutsService {
-	return &WorkoutsService{workoutsRepo: workoutsRepo}
-}
+// WorkoutsServiceInstance is the one WorkoutsService the app uses; other features
+// import it instead of building their own.
+var WorkoutsServiceInstance = &WorkoutsService{workoutsRepo: workoutsRepository}
 
 // CreateWorkout adds a custom workout of userID to the catalog.
 func (s *WorkoutsService) CreateWorkout(ctx context.Context, userID int64, req WorkoutRequest) (*WorkoutDetails, error) {

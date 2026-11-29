@@ -12,9 +12,9 @@ type AdvicesService struct {
 	advicesRepo *AdvicesRepository
 }
 
-func NewAdvicesService(advicesRepo *AdvicesRepository) *AdvicesService {
-	return &AdvicesService{advicesRepo: advicesRepo}
-}
+// AdvicesServiceInstance is the one AdvicesService the app uses; other features
+// import it instead of building their own.
+var AdvicesServiceInstance = &AdvicesService{advicesRepo: advicesRepository}
 
 func (s *AdvicesService) CreateAdvice(ctx context.Context, userID int64, req CreateAdviceRequest) (*Advice, error) {
 	a := &Advice{

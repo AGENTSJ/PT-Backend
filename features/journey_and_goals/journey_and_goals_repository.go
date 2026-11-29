@@ -17,9 +17,8 @@ import (
 // query is scoped to one user.
 type JourneyAndGoalsRepository struct{}
 
-func NewJourneyAndGoalsRepository() *JourneyAndGoalsRepository {
-	return &JourneyAndGoalsRepository{}
-}
+// journeyAndGoalsRepository is the one JourneyAndGoalsRepository the app uses.
+var journeyAndGoalsRepository = &JourneyAndGoalsRepository{}
 
 // ---------------------------------------------------------------------------
 // Goals

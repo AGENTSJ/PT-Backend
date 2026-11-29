@@ -4,14 +4,11 @@ import "net/http"
 
 var advicesRoutes = http.NewServeMux()
 
-// GetAdvicesRoutes wires the advices feature's repository, service,
-// controller and routes. Paths are full (mounted without a prefix).
+// GetAdvicesRoutes registers the feature's routes on its controller instance.
 func GetAdvicesRoutes() *http.ServeMux {
-	advicesController := NewAdvicesController(NewAdvicesService(NewAdvicesRepository()))
-
-	advicesRoutes.HandleFunc("POST /advices", advicesController.CreateAdvice)
-	advicesRoutes.HandleFunc("GET /advices", advicesController.ListAdvices)
-	advicesRoutes.HandleFunc("PUT /advices/{id}/status", advicesController.UpdateAdviceStatus)
-	advicesRoutes.HandleFunc("DELETE /advices/{id}", advicesController.DeleteAdvice)
+	advicesRoutes.HandleFunc("POST /advices", AdvicesControllerInstance.CreateAdvice)
+	advicesRoutes.HandleFunc("GET /advices", AdvicesControllerInstance.ListAdvices)
+	advicesRoutes.HandleFunc("PUT /advices/{id}/status", AdvicesControllerInstance.UpdateAdviceStatus)
+	advicesRoutes.HandleFunc("DELETE /advices/{id}", AdvicesControllerInstance.DeleteAdvice)
 	return advicesRoutes
 }

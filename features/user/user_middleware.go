@@ -15,8 +15,6 @@ import (
 // with no user yet is 403 USER_NOT_REGISTERED (the client then calls
 // POST /user/me).
 func Authenticate(next http.Handler) http.Handler {
-	userService := NewUserService(NewUserRepository())
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		subject, err := auth.SubjectFromRequest(r)
 		if err != nil {
@@ -24,7 +22,7 @@ func Authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		u, err := userService.GetByAuthID(r.Context(), subject)
+		u, err := UserServiceInstance.GetByAuthID(r.Context(), subject)
 		var appErr *apperror.AppError
 		if errors.As(err, &appErr) && appErr.Code == apperror.CodeNotFound {
 			httpx.Fail(w, apperror.NotRegistered("Complete registration first"))

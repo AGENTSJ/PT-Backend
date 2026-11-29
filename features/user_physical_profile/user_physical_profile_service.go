@@ -13,9 +13,9 @@ type UserPhysicalProfileService struct {
 	userPhysicalProfileRepo *UserPhysicalProfileRepository
 }
 
-func NewUserPhysicalProfileService(userPhysicalProfileRepo *UserPhysicalProfileRepository) *UserPhysicalProfileService {
-	return &UserPhysicalProfileService{userPhysicalProfileRepo: userPhysicalProfileRepo}
-}
+// UserPhysicalProfileServiceInstance is the one UserPhysicalProfileService the app uses; other features
+// import it instead of building their own.
+var UserPhysicalProfileServiceInstance = &UserPhysicalProfileService{userPhysicalProfileRepo: userPhysicalProfileRepository}
 
 // CreatePhysicalProfile records new measurements and makes them the active profile.
 // Earlier profiles are kept as history.

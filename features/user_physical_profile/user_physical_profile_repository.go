@@ -16,9 +16,8 @@ import (
 // scoped to one user.
 type UserPhysicalProfileRepository struct{}
 
-func NewUserPhysicalProfileRepository() *UserPhysicalProfileRepository {
-	return &UserPhysicalProfileRepository{}
-}
+// userPhysicalProfileRepository is the one UserPhysicalProfileRepository the app uses.
+var userPhysicalProfileRepository = &UserPhysicalProfileRepository{}
 
 const physicalProfileColumns = `id, user_id, height, weight, activity_level, created_at`
 

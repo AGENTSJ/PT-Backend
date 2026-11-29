@@ -13,9 +13,8 @@ type RoutinesAndSessionsController struct {
 	routinesAndSessionsService *RoutinesAndSessionsService
 }
 
-func NewRoutinesAndSessionsController(routinesAndSessionsService *RoutinesAndSessionsService) *RoutinesAndSessionsController {
-	return &RoutinesAndSessionsController{routinesAndSessionsService: routinesAndSessionsService}
-}
+// RoutinesAndSessionsControllerInstance is the one RoutinesAndSessionsController the app uses.
+var RoutinesAndSessionsControllerInstance = &RoutinesAndSessionsController{routinesAndSessionsService: RoutinesAndSessionsServiceInstance}
 
 // ---------------------------------------------------------------------------
 // Routines

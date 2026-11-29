@@ -17,9 +17,8 @@ type JourneyAndGoalsController struct {
 	journeyAndGoalsService *JourneyAndGoalsService
 }
 
-func NewJourneyAndGoalsController(journeyAndGoalsService *JourneyAndGoalsService) *JourneyAndGoalsController {
-	return &JourneyAndGoalsController{journeyAndGoalsService: journeyAndGoalsService}
-}
+// JourneyAndGoalsControllerInstance is the one JourneyAndGoalsController the app uses.
+var JourneyAndGoalsControllerInstance = &JourneyAndGoalsController{journeyAndGoalsService: JourneyAndGoalsServiceInstance}
 
 // ---------------------------------------------------------------------------
 // Goals

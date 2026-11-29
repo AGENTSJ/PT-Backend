@@ -13,9 +13,8 @@ type ActivityController struct {
 	activityService *ActivityService
 }
 
-func NewActivityController(activityService *ActivityService) *ActivityController {
-	return &ActivityController{activityService: activityService}
-}
+// ActivityControllerInstance is the one ActivityController the app uses.
+var ActivityControllerInstance = &ActivityController{activityService: ActivityServiceInstance}
 
 // SyncSteps: POST /steps/sync. The app calls it on startup after reading
 // steps from the device, with every day it has.
