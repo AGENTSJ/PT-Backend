@@ -1,4 +1,11 @@
 .env
+.env.*
+!.env.example
 .git
+.gitignore
 .claude
+.vscode
 temp_dump
+Dockerfile
+docker-compose.yml
+README.md
