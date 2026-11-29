@@ -2,9 +2,8 @@ package activity
 
 import (
 	"context"
+	"encoding/json"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"pt/core/apperror"
 	"pt/db"
@@ -22,23 +21,33 @@ var activityRepository = &ActivityRepository{}
 // days that are already stored, and fills in their ID and UpdatedAt. Dates
 // must be distinct. All days are written in one statement.
 func (r *ActivityRepository) UpsertSteps(ctx context.Context, userID int64, activities []*DailyActivity) error {
-	dates := make([]time.Time, len(activities))
-	steps := make([]int64, len(activities))
+	// The days go to SQL Server as one JSON array, read back with OPENJSON.
+	type stepsRow struct {
+		Date  string
+		Steps int64
+	}
+	days := make([]stepsRow, len(activities))
 	byDate := make(map[string]*DailyActivity, len(activities)) // yyyy-MM-dd → activity
 	for i, a := range activities {
-		dates[i] = a.ActivityDate
-		steps[i] = a.Steps
-		byDate[a.ActivityDate.Format(time.DateOnly)] = a
+		date := a.ActivityDate.Format(time.DateOnly)
+		days[i] = stepsRow{Date: date, Steps: a.Steps}
+		byDate[date] = a
+	}
+	daysJSON, err := json.Marshal(days)
+	if err != nil {
+		return apperror.Internal(err)
 	}
 
-	rows, err := db.Main.Query(ctx,
-		`INSERT INTO daily_activities (user_id, activity_date, steps)
-		 SELECT $1, t.activity_date, t.steps
-		 FROM unnest($2::date[], $3::int[]) AS t (activity_date, steps)
-		 ON CONFLICT (user_id, activity_date)
-		 DO UPDATE SET steps = EXCLUDED.steps, updated_at = now()
-		 RETURNING id, activity_date, updated_at`,
-		userID, dates, steps,
+	rows, err := db.Main.QueryContext(ctx,
+		`MERGE daily_activities WITH (HOLDLOCK) AS t
+		 USING OPENJSON(@p2) WITH (activity_date DATE '$.Date', steps INT '$.Steps') AS s
+		    ON t.user_id = @p1 AND t.activity_date = s.activity_date
+		 WHEN MATCHED THEN
+		     UPDATE SET steps = s.steps, updated_at = SYSUTCDATETIME()
+		 WHEN NOT MATCHED THEN
+		     INSERT (user_id, activity_date, steps) VALUES (@p1, s.activity_date, s.steps)
+		 OUTPUT inserted.id, inserted.activity_date, inserted.updated_at;`,
+		userID, string(daysJSON),
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Activity")
@@ -61,21 +70,26 @@ func (r *ActivityRepository) UpsertSteps(ctx context.Context, userID int64, acti
 // ListActivities returns userID's activities from from to to (inclusive),
 // oldest first. Dates with nothing synced are left out.
 func (r *ActivityRepository) ListActivities(ctx context.Context, userID int64, from, to time.Time) ([]*DailyActivity, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT id, user_id, activity_date, steps, updated_at FROM daily_activities
-		 WHERE user_id = $1 AND activity_date BETWEEN $2 AND $3
+		 WHERE user_id = @p1 AND activity_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 ORDER BY activity_date`,
 		userID, from, to,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Activity")
 	}
-	activities, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*DailyActivity, error) {
+	defer rows.Close()
+
+	activities := []*DailyActivity{}
+	for rows.Next() {
 		var a DailyActivity
-		err := row.Scan(&a.ID, &a.UserID, &a.ActivityDate, &a.Steps, &a.UpdatedAt)
-		return &a, err
-	})
-	if err != nil {
+		if err := rows.Scan(&a.ID, &a.UserID, &a.ActivityDate, &a.Steps, &a.UpdatedAt); err != nil {
+			return nil, apperror.FromDB(err, "Activity")
+		}
+		activities = append(activities, &a)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Activity")
 	}
 	return activities, nil

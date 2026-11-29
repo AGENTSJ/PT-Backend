@@ -14,7 +14,7 @@ import (
 type Config struct {
 	Env         string // "development" or "production"
 	Port        string
-	DatabaseURL string // e.g. postgres://user:pass@localhost:5432/pt?sslmode=disable
+	DatabaseURL string // e.g. sqlserver://user:pass@localhost:1433?database=pt
 	LogLevel    string // debug | info | success | warn | error
 
 	// Auth0Domain (e.g. dev-xxxx.us.auth0.com) and Auth0Audience (the API

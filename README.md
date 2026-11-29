@@ -1,11 +1,13 @@
 # pt_backend
 
-Go HTTP API backed by Postgres (pgx). Migrations are managed with goose.
+Go HTTP API backed by SQL Server (`database/sql` with
+[go-mssqldb](https://github.com/microsoft/go-mssqldb)). Migrations are managed
+with goose.
 
 ## Requirements
 
 - Go 1.26+
-- PostgreSQL
+- SQL Server 2016+ (2022 in Docker), or Docker to run it
 - goose CLI:
   ```sh
   go install github.com/pressly/goose/v3/cmd/goose@latest
@@ -19,7 +21,7 @@ environment take priority over `.env`, so production can set them directly.
 
 | Variable       | Required | Default       | Notes                                                  |
 | -------------- | -------- | ------------- | ------------------------------------------------------ |
-| `DATABASE_URL` | yes      |               | e.g. `postgres://user:password@localhost:5432/pt?sslmode=disable` |
+| `DATABASE_URL` | yes      |               | e.g. `sqlserver://user:password@localhost:1433?database=pt` |
 | `PORT`         | no       | `8080`        |                                                        |
 | `APP_ENV`      | no       | `development` | `production` switches logs to JSON                     |
 | `LOG_LEVEL`    | no       | `debug`       | `debug`, `info`, `success`, `warn`, `error`            |
@@ -42,7 +44,10 @@ cp .env.example .env
 
 ## Running locally
 
-1. Create the database (e.g. `createdb pt`).
+1. Start SQL Server and create the database: `docker compose up -d db-init`.
+   This starts the `db` container (port `MSSQL_PORT`, default 1433) and
+   creates `MSSQL_DB`. Against your own SQL Server instead, run
+   `CREATE DATABASE pt` with its default case-insensitive collation.
 2. Apply migrations: `goose up`
 3. Start the server from the repo root: `go run .`
 4. Check it: `curl http://localhost:8080/health`
@@ -62,11 +67,16 @@ Fill in both sections. Every migration must have a working Down:
 
 ```sql
 -- +goose Up
-ALTER TABLE foods ADD COLUMN calories INTEGER;
+ALTER TABLE foods ADD calories INT;
 
 -- +goose Down
 ALTER TABLE foods DROP COLUMN calories;
 ```
+
+Migrations are T-SQL. Name any DEFAULT or CHECK constraint on a column you
+add (`CONSTRAINT df_foods_calories DEFAULT 0`), because SQL Server won't drop
+the column until Down drops the constraint by name. The conventions for types,
+text lengths and timestamps are at the top of `00001_init.sql`.
 
 Common commands:
 

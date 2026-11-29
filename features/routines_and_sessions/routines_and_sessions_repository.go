@@ -2,10 +2,9 @@ package routinesandsessions
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"pt/core/apperror"
 	"pt/db"
@@ -30,16 +29,16 @@ const routineColumns = `id, user_id, name, description, position, created_at`
 // rt.WorkoutIDs in order, and fills in its ID, Position and CreatedAt. A name
 // the user already has (any case) is a Conflict.
 func (r *RoutinesAndSessionsRepository) CreateRoutine(ctx context.Context, rt *Routine) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO routines (user_id, name, description, position)
-		 VALUES ($1, $2, $3, (SELECT COALESCE(MAX(position) + 1, 0) FROM routines WHERE user_id = $1))
-		 RETURNING id, position, created_at`,
+		 OUTPUT inserted.id, inserted.position, inserted.created_at
+		 SELECT @p1, @p2, @p3, COALESCE(MAX(position) + 1, 0) FROM routines WHERE user_id = @p1`,
 		rt.UserID, rt.Name, rt.Description,
 	).Scan(&rt.ID, &rt.Position, &rt.CreatedAt)
 	if err != nil {
@@ -48,66 +47,66 @@ func (r *RoutinesAndSessionsRepository) CreateRoutine(ctx context.Context, rt *R
 	if err := saveRoutineWorkouts(ctx, tx, rt); err != nil {
 		return err
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Routine")
+	return apperror.FromDB(tx.Commit(), "Routine")
 }
 
 // UpdateRoutine saves rt's name, description and ordered rt.WorkoutIDs,
 // replacing the old list, and fills in Position and CreatedAt. Workouts kept
 // in the routine keep the time they were added.
 func (r *RoutinesAndSessionsRepository) UpdateRoutine(ctx context.Context, rt *Routine) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
-		`UPDATE routines SET name = $3, description = $4 WHERE id = $1 AND user_id = $2
-		 RETURNING position, created_at`,
+	err = tx.QueryRowContext(ctx,
+		`UPDATE routines SET name = @p3, description = @p4
+		 OUTPUT inserted.position, inserted.created_at
+		 WHERE id = @p1 AND user_id = @p2`,
 		rt.ID, rt.UserID, rt.Name, rt.Description,
 	).Scan(&rt.Position, &rt.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return apperror.NotFound("Routine not found")
 	}
 	if err != nil {
 		return apperror.FromDB(err, "Routine with this name")
 	}
 
-	// A nil slice is sent as NULL, and "<> ALL(NULL)" matches nothing.
-	keep := rt.WorkoutIDs
-	if keep == nil {
-		keep = []int64{}
-	}
-	_, err = tx.Exec(ctx,
-		`DELETE FROM workouts_in_routine WHERE routine_id = $1 AND workout_id <> ALL($2)`, rt.ID, keep)
+	_, err = tx.ExecContext(ctx,
+		`DELETE FROM workouts_in_routine
+		 WHERE routine_id = @p1 AND workout_id NOT IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p2))`,
+		rt.ID, db.IDsJSON(rt.WorkoutIDs))
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
 	if err := saveRoutineWorkouts(ctx, tx, rt); err != nil {
 		return err
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Routine")
+	return apperror.FromDB(tx.Commit(), "Routine")
 }
 
 // saveRoutineWorkouts adds rt.WorkoutIDs to the routine at their index as
 // position, or moves them there if already in it.
-func saveRoutineWorkouts(ctx context.Context, tx pgx.Tx, rt *Routine) error {
+func saveRoutineWorkouts(ctx context.Context, tx *sql.Tx, rt *Routine) error {
 	if len(rt.WorkoutIDs) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx,
-		`INSERT INTO workouts_in_routine (routine_id, workout_id, position)
-		 SELECT $1::bigint, w, ord - 1 FROM unnest($2::bigint[]) WITH ORDINALITY AS t(w, ord)
-		 ON CONFLICT (routine_id, workout_id) DO UPDATE SET position = EXCLUDED.position`,
-		rt.ID, rt.WorkoutIDs)
+	_, err := tx.ExecContext(ctx,
+		`MERGE workouts_in_routine WITH (HOLDLOCK) AS t
+		 USING (SELECT CAST(value AS BIGINT) AS workout_id, CAST([key] AS INT) AS position FROM OPENJSON(@p2)) AS s
+		    ON t.routine_id = @p1 AND t.workout_id = s.workout_id
+		 WHEN MATCHED THEN UPDATE SET position = s.position
+		 WHEN NOT MATCHED THEN INSERT (routine_id, workout_id, position) VALUES (@p1, s.workout_id, s.position);`,
+		rt.ID, db.IDsJSON(rt.WorkoutIDs))
 	return apperror.FromDB(err, "Routine")
 }
 
 // ListRoutines returns all userID's routines in their order, each with its
 // WorkoutIDs.
 func (r *RoutinesAndSessionsRepository) ListRoutines(ctx context.Context, userID int64) ([]*Routine, error) {
-	rows, err := db.Main.Query(ctx,
-		`SELECT `+routineColumns+` FROM routines WHERE user_id = $1 ORDER BY position, id`, userID)
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT `+routineColumns+` FROM routines WHERE user_id = @p1 ORDER BY position, id`, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
@@ -117,8 +116,8 @@ func (r *RoutinesAndSessionsRepository) ListRoutines(ctx context.Context, userID
 // GetRoutine returns userID's routine with its WorkoutIDs. Another user's
 // routine is NotFound.
 func (r *RoutinesAndSessionsRepository) GetRoutine(ctx context.Context, userID, id int64) (*Routine, error) {
-	rows, err := db.Main.Query(ctx,
-		`SELECT `+routineColumns+` FROM routines WHERE id = $1 AND user_id = $2`, id, userID)
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT `+routineColumns+` FROM routines WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
@@ -132,15 +131,19 @@ func (r *RoutinesAndSessionsRepository) GetRoutine(ctx context.Context, userID, 
 	return routines[0], nil
 }
 
-// collectRoutines reads routine rows and loads all their workout IDs in one
-// more query.
-func collectRoutines(ctx context.Context, rows pgx.Rows) ([]*Routine, error) {
-	routines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Routine, error) {
+// collectRoutines reads and closes routine rows, then loads all their
+// workout IDs in one more query.
+func collectRoutines(ctx context.Context, rows *sql.Rows) ([]*Routine, error) {
+	defer rows.Close()
+	routines := []*Routine{}
+	for rows.Next() {
 		rt := &Routine{WorkoutIDs: []int64{}}
-		err := row.Scan(&rt.ID, &rt.UserID, &rt.Name, &rt.Description, &rt.Position, &rt.CreatedAt)
-		return rt, err
-	})
-	if err != nil {
+		if err := rows.Scan(&rt.ID, &rt.UserID, &rt.Name, &rt.Description, &rt.Position, &rt.CreatedAt); err != nil {
+			return nil, apperror.FromDB(err, "Routine")
+		}
+		routines = append(routines, rt)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
 	if len(routines) == 0 {
@@ -154,19 +157,22 @@ func collectRoutines(ctx context.Context, rows pgx.Rows) ([]*Routine, error) {
 		ids[i] = rt.ID
 	}
 
-	linkRows, err := db.Main.Query(ctx,
+	linkRows, err := db.Main.QueryContext(ctx,
 		`SELECT routine_id, workout_id FROM workouts_in_routine
-		 WHERE routine_id = ANY($1) ORDER BY routine_id, position`,
-		ids)
+		 WHERE routine_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY routine_id, position`,
+		db.IDsJSON(ids))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
-	var routineID, workoutID int64
-	_, err = pgx.ForEachRow(linkRows, []any{&routineID, &workoutID}, func() error {
+	defer linkRows.Close()
+	for linkRows.Next() {
+		var routineID, workoutID int64
+		if err := linkRows.Scan(&routineID, &workoutID); err != nil {
+			return nil, apperror.FromDB(err, "Routine")
+		}
 		byID[routineID].WorkoutIDs = append(byID[routineID].WorkoutIDs, workoutID)
-		return nil
-	})
-	if err != nil {
+	}
+	if err := linkRows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
 	return routines, nil
@@ -175,36 +181,38 @@ func collectRoutines(ctx context.Context, rows pgx.Rows) ([]*Routine, error) {
 // ReorderRoutines sets the order of userID's routines to routineIDs, which
 // must list each of them exactly once.
 func (r *RoutinesAndSessionsRepository) ReorderRoutines(ctx context.Context, userID int64, routineIDs []int64) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	var total int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM routines WHERE user_id = $1`, userID).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routines WHERE user_id = @p1`, userID).Scan(&total); err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	tag, err := tx.Exec(ctx,
-		`UPDATE routines r SET position = t.ord - 1
-		 FROM unnest($2::bigint[]) WITH ORDINALITY AS t(id, ord)
-		 WHERE r.id = t.id AND r.user_id = $1`,
-		userID, routineIDs)
+	res, err := tx.ExecContext(ctx,
+		`UPDATE r SET position = CAST(t.[key] AS INT)
+		 FROM routines r
+		 JOIN OPENJSON(@p2) t ON r.id = CAST(t.value AS BIGINT)
+		 WHERE r.user_id = @p1`,
+		userID, db.IDsJSON(routineIDs))
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	if total != len(routineIDs) || tag.RowsAffected() != int64(total) {
+	n, _ := res.RowsAffected()
+	if total != len(routineIDs) || n != int64(total) {
 		return apperror.Validation(map[string]string{"routineIds": "must list each of your routines exactly once"})
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Routine")
+	return apperror.FromDB(tx.Commit(), "Routine")
 }
 
 func (r *RoutinesAndSessionsRepository) DeleteRoutine(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx, `DELETE FROM routines WHERE id = $1 AND user_id = $2`, id, userID)
+	res, err := db.Main.ExecContext(ctx, `DELETE FROM routines WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Routine not found")
 	}
 	return nil
@@ -217,20 +225,25 @@ func (r *RoutinesAndSessionsRepository) DeleteRoutine(ctx context.Context, userI
 // ListSessions returns userID's stored sessions between from and to
 // (inclusive), newest first, each with its WorkoutIDs in the order added.
 func (r *RoutinesAndSessionsRepository) ListSessions(ctx context.Context, userID int64, from, to time.Time) ([]*Session, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT id, user_id, date_key FROM session_history
-		 WHERE user_id = $1 AND date_key BETWEEN $2 AND $3
+		 WHERE user_id = @p1 AND date_key BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 ORDER BY date_key DESC`,
 		userID, from, to)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Session")
 	}
-	sessions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Session, error) {
+	defer rows.Close()
+
+	sessions := []*Session{}
+	for rows.Next() {
 		s := &Session{WorkoutIDs: []int64{}}
-		err := row.Scan(&s.ID, &s.UserID, &s.DateKey)
-		return s, err
-	})
-	if err != nil {
+		if err := rows.Scan(&s.ID, &s.UserID, &s.DateKey); err != nil {
+			return nil, apperror.FromDB(err, "Session")
+		}
+		sessions = append(sessions, s)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Session")
 	}
 	if len(sessions) == 0 {
@@ -244,19 +257,22 @@ func (r *RoutinesAndSessionsRepository) ListSessions(ctx context.Context, userID
 		ids[i] = s.ID
 	}
 
-	linkRows, err := db.Main.Query(ctx,
+	linkRows, err := db.Main.QueryContext(ctx,
 		`SELECT session_history_id, workout_id FROM workouts_in_session
-		 WHERE session_history_id = ANY($1) ORDER BY id`,
-		ids)
+		 WHERE session_history_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY id`,
+		db.IDsJSON(ids))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Session")
 	}
-	var sessionID, workoutID int64
-	_, err = pgx.ForEachRow(linkRows, []any{&sessionID, &workoutID}, func() error {
+	defer linkRows.Close()
+	for linkRows.Next() {
+		var sessionID, workoutID int64
+		if err := linkRows.Scan(&sessionID, &workoutID); err != nil {
+			return nil, apperror.FromDB(err, "Session")
+		}
 		byID[sessionID].WorkoutIDs = append(byID[sessionID].WorkoutIDs, workoutID)
-		return nil
-	})
-	if err != nil {
+	}
+	if err := linkRows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Session")
 	}
 	return sessions, nil
@@ -266,46 +282,59 @@ func (r *RoutinesAndSessionsRepository) ListSessions(ctx context.Context, userID
 // date, creating the session first if needed. Workouts already in it are
 // skipped.
 func (r *RoutinesAndSessionsRepository) AddSessionWorkouts(ctx context.Context, userID int64, date time.Time, workoutIDs []int64) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Session")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	// The no-op DO UPDATE makes RETURNING give the id of an existing session too.
+	// The no-op UPDATE makes OUTPUT give the id of an existing session too,
+	// and locks that session row until commit, so concurrent adds to the same
+	// session run one after the other.
 	var sessionID int64
-	err = tx.QueryRow(ctx,
-		`INSERT INTO session_history (user_id, date_key) VALUES ($1, $2)
-		 ON CONFLICT (user_id, date_key) DO UPDATE SET date_key = EXCLUDED.date_key
-		 RETURNING id`,
+	err = tx.QueryRowContext(ctx,
+		`MERGE session_history WITH (HOLDLOCK) AS t
+		 USING (VALUES (@p1, CAST(@p2 AS DATE))) AS s (user_id, date_key)
+		    ON t.user_id = s.user_id AND t.date_key = s.date_key
+		 WHEN MATCHED THEN UPDATE SET date_key = s.date_key
+		 WHEN NOT MATCHED THEN INSERT (user_id, date_key) VALUES (s.user_id, s.date_key)
+		 OUTPUT inserted.id;`,
 		userID, date,
 	).Scan(&sessionID)
 	if err != nil {
 		return apperror.FromDB(err, "Session")
 	}
 
-	_, err = tx.Exec(ctx,
+	// Identity values follow the ORDER BY of an INSERT ... SELECT, so the
+	// workouts keep their order (ListSessions sorts by id).
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO workouts_in_session (session_history_id, workout_id)
-		 SELECT $1::bigint, w FROM unnest($2::bigint[]) WITH ORDINALITY AS t(w, ord) ORDER BY ord
-		 ON CONFLICT (session_history_id, workout_id) DO NOTHING`,
-		sessionID, workoutIDs)
+		 SELECT @p1, w.workout_id
+		 FROM (SELECT CAST(value AS BIGINT) AS workout_id, MIN(CAST([key] AS INT)) AS ord
+		       FROM OPENJSON(@p2) GROUP BY CAST(value AS BIGINT)) w
+		 WHERE NOT EXISTS (SELECT 1 FROM workouts_in_session
+		                   WHERE session_history_id = @p1 AND workout_id = w.workout_id)
+		 ORDER BY w.ord`,
+		sessionID, db.IDsJSON(workoutIDs))
 	if err != nil {
 		return apperror.FromDB(err, "Session")
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Session")
+	return apperror.FromDB(tx.Commit(), "Session")
 }
 
 // RemoveSessionWorkout takes a workout out of userID's session on date. The
 // session itself stays, even if now empty.
 func (r *RoutinesAndSessionsRepository) RemoveSessionWorkout(ctx context.Context, userID int64, date time.Time, workoutID int64) error {
-	tag, err := db.Main.Exec(ctx,
-		`DELETE FROM workouts_in_session ws USING session_history sh
-		 WHERE ws.session_history_id = sh.id AND sh.user_id = $1 AND sh.date_key = $2 AND ws.workout_id = $3`,
+	res, err := db.Main.ExecContext(ctx,
+		`DELETE ws
+		 FROM workouts_in_session ws
+		 JOIN session_history sh ON sh.id = ws.session_history_id
+		 WHERE sh.user_id = @p1 AND sh.date_key = CAST(@p2 AS DATE) AND ws.workout_id = @p3`,
 		userID, date, workoutID)
 	if err != nil {
 		return apperror.FromDB(err, "Session")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Workout is not in this session")
 	}
 	return nil

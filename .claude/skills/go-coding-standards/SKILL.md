@@ -62,21 +62,48 @@ description: Coding standards for the pt_backend Go service. Use whenever writin
 - **Controller**: decode and validate the request, call the service, write the
   response. No business logic, no SQL.
 - **Service**: business logic only. **No database code at all**: no `db`,
-  `pgx`, `tx`, `Begin` or `Commit`. It builds domain values (e.g. `*Food`) and
+  `database/sql`, `tx`, `BeginTx` or `Commit`. It builds domain values (e.g. `*Food`) and
   passes them to the repository.
 - **Repository**: all SQL. Each public method is one complete storage
   operation. If it writes several tables, it owns the transaction:
   ```go
-  tx, err := db.Main.Begin(ctx)
+  tx, err := db.Main.BeginTx(ctx, nil)
   if err != nil {
-      return err
+      return apperror.FromDB(err, "Food")
   }
-  defer tx.Rollback(ctx) // no-op after Commit
-  // ... statements on tx ...
-  return tx.Commit(ctx)
+  defer tx.Rollback() // no-op after Commit
+  // ... statements on tx (tx.QueryRowContext, tx.ExecContext) ...
+  return apperror.FromDB(tx.Commit(), "Food")
   ```
   Repositories take domain values, not HTTP request types.
 - Use `db.Main` directly. Never pass the pool through constructors or params.
+
+## SQL Server queries
+
+The database is SQL Server through `database/sql` and go-mssqldb. Follow the
+existing repositories:
+
+- Parameters are `@p1`, `@p2`, …; one can be used several times in a query.
+- Use the `...Context` methods (`QueryRowContext`, `QueryContext`,
+  `ExecContext`). Read rows in a `for rows.Next()` loop with
+  `defer rows.Close()` and check `rows.Err()`. Start list results as `[]*T{}`
+  so empty lists encode as `[]`, not `null`.
+- Get generated values with `OUTPUT inserted.col` (it goes before `VALUES`,
+  `SELECT` or `WHERE`), not `RETURNING`.
+- Upsert with `MERGE <table> WITH (HOLDLOCK) AS t ... ;` (the semicolon is
+  required). For insert-if-missing, use `INSERT ... SELECT ... WHERE NOT EXISTS`
+  with `WITH (UPDLOCK, HOLDLOCK)` on the subquery.
+- There are no array parameters. Send ID lists with `db.IDsJSON(ids)` and read
+  them with `OPENJSON(@pN)`. Send rows of several columns as a JSON array of a
+  small local struct, read with `OPENJSON(@pN) WITH (...)`. `OUTPUT` rows come
+  in no set order, so map new IDs back by a unique column.
+- Go `time.Time` arrives as `datetimeoffset`. Compare or store it in a `DATE`
+  column as `CAST(@pN AS DATE)`.
+- `BIT` columns: `active = 1`, not `active`. Use `TOP n`, not `LIMIT`, and
+  `OUTER APPLY`/`CROSS APPLY`, not `LATERAL`.
+- Text comparisons ignore case (the database collation is case-insensitive),
+  so don't wrap columns in `lower()`. `LIKE` searches escape `\ % _ [` and use
+  `ESCAPE N'\'`.
 
 ## Transactions across features
 
@@ -142,7 +169,7 @@ description: Coding standards for the pt_backend Go service. Use whenever writin
   `NotFound`, `Conflict`, `Timeout`, `Unavailable`, `Internal`. Attach the
   cause with `.Wrap(err)`.
 - **Repositories** map every query error with
-  `apperror.FromDB(err, "Food")`. pgx errors never leave the repository.
+  `apperror.FromDB(err, "Food")`. Driver errors never leave the repository.
 - **Services** return repository errors unchanged, and return AppErrors for
   business-rule failures, e.g. `apperror.Conflict("Food is inactive")`.
 - **Controllers** never pick status codes. Every failure goes to

@@ -2,10 +2,9 @@ package journeyandgoals
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"pt/core/apperror"
 	"pt/db"
@@ -26,7 +25,7 @@ var journeyAndGoalsRepository = &JourneyAndGoalsRepository{}
 
 const goalColumns = `id, user_id, calorie_change_goal, step_goal, target_weight, created_at`
 
-func scanGoal(row pgx.Row) (*UserGoal, error) {
+func scanGoal(row db.Row) (*UserGoal, error) {
 	var g UserGoal
 	err := row.Scan(&g.ID, &g.UserID, &g.CalorieChangeGoal, &g.StepGoal, &g.TargetWeight, &g.CreatedAt)
 	if err != nil {
@@ -38,40 +37,43 @@ func scanGoal(row pgx.Row) (*UserGoal, error) {
 // CreateGoal saves g, fills in its ID and CreatedAt, and makes it the user's
 // active goal.
 func (r *JourneyAndGoalsRepository) CreateGoal(ctx context.Context, g *UserGoal) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Goal")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO user_goals (user_id, calorie_change_goal, step_goal, target_weight)
-		 VALUES ($1, $2, $3, $4) RETURNING id, created_at`,
+		 OUTPUT inserted.id, inserted.created_at
+		 VALUES (@p1, @p2, @p3, @p4)`,
 		g.UserID, g.CalorieChangeGoal, g.StepGoal, g.TargetWeight,
 	).Scan(&g.ID, &g.CreatedAt)
 	if err != nil {
 		return apperror.FromDB(err, "Goal")
 	}
 
-	_, err = tx.Exec(ctx,
-		`INSERT INTO active_user_goals (user_id, active_goal_id) VALUES ($1, $2)
-		 ON CONFLICT (user_id) DO UPDATE SET active_goal_id = EXCLUDED.active_goal_id`,
+	_, err = tx.ExecContext(ctx,
+		`MERGE active_user_goals WITH (HOLDLOCK) AS t
+		 USING (VALUES (@p1, @p2)) AS s (user_id, active_goal_id) ON t.user_id = s.user_id
+		 WHEN MATCHED THEN UPDATE SET active_goal_id = s.active_goal_id
+		 WHEN NOT MATCHED THEN INSERT (user_id, active_goal_id) VALUES (s.user_id, s.active_goal_id);`,
 		g.UserID, g.ID,
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Goal")
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Goal")
+	return apperror.FromDB(tx.Commit(), "Goal")
 }
 
 // GetActiveGoal returns the user's active goal, or nil if they have none.
 func (r *JourneyAndGoalsRepository) GetActiveGoal(ctx context.Context, userID int64) (*UserGoal, error) {
-	g, err := scanGoal(db.Main.QueryRow(ctx,
+	g, err := scanGoal(db.Main.QueryRowContext(ctx,
 		`SELECT `+goalColumns+` FROM user_goals
-		 WHERE id = (SELECT active_goal_id FROM active_user_goals WHERE user_id = $1)`,
+		 WHERE id = (SELECT active_goal_id FROM active_user_goals WHERE user_id = @p1)`,
 		userID,
 	))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -83,14 +85,13 @@ func (r *JourneyAndGoalsRepository) GetActiveGoal(ctx context.Context, userID in
 // GetGoalBefore returns the user's latest goal created before t, or nil if
 // there is none.
 func (r *JourneyAndGoalsRepository) GetGoalBefore(ctx context.Context, userID int64, t time.Time) (*UserGoal, error) {
-	g, err := scanGoal(db.Main.QueryRow(ctx,
-		`SELECT `+goalColumns+` FROM user_goals
-		 WHERE user_id = $1 AND created_at < $2
-		 ORDER BY created_at DESC, id DESC
-		 LIMIT 1`,
+	g, err := scanGoal(db.Main.QueryRowContext(ctx,
+		`SELECT TOP 1 `+goalColumns+` FROM user_goals
+		 WHERE user_id = @p1 AND created_at < @p2
+		 ORDER BY created_at DESC, id DESC`,
 		userID, t,
 	))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -101,19 +102,26 @@ func (r *JourneyAndGoalsRepository) GetGoalBefore(ctx context.Context, userID in
 
 // ListGoals returns the user's goal history, newest first.
 func (r *JourneyAndGoalsRepository) ListGoals(ctx context.Context, userID int64) ([]*UserGoal, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+goalColumns+` FROM user_goals
-		 WHERE user_id = $1
+		 WHERE user_id = @p1
 		 ORDER BY created_at DESC, id DESC`,
 		userID,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Goal")
 	}
-	goals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*UserGoal, error) {
-		return scanGoal(row)
-	})
-	if err != nil {
+	defer rows.Close()
+
+	goals := []*UserGoal{}
+	for rows.Next() {
+		g, err := scanGoal(rows)
+		if err != nil {
+			return nil, apperror.FromDB(err, "Goal")
+		}
+		goals = append(goals, g)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Goal")
 	}
 	return goals, nil
@@ -132,16 +140,15 @@ const journeySelect = `
 	       p.id, p.height, p.weight, p.activity_level, p.created_at
 	FROM journeys j
 	JOIN user_goals g ON g.id = j.goal_id
-	LEFT JOIN LATERAL (
-	    SELECT id, height, weight, activity_level, created_at
+	OUTER APPLY (
+	    SELECT TOP 1 id, height, weight, activity_level, created_at
 	    FROM user_physical_profiles
 	    WHERE user_id = j.user_id
-	      AND created_at < (j.start_date + 1)::timestamp AT TIME ZONE 'UTC'
+	      AND created_at < TODATETIMEOFFSET(DATEADD(DAY, 1, CAST(j.start_date AS DATETIME2)), 0)
 	    ORDER BY created_at DESC, id DESC
-	    LIMIT 1
-	) p ON TRUE`
+	) p`
 
-func scanJourney(row pgx.Row) (*Journey, error) {
+func scanJourney(row db.Row) (*Journey, error) {
 	var j Journey
 	var (
 		profileID        *int64
@@ -174,36 +181,37 @@ func scanJourney(row pgx.Row) (*Journey, error) {
 // j.Goal must be set. If the user already has an ongoing journey it is a
 // Conflict.
 func (r *JourneyAndGoalsRepository) CreateJourney(ctx context.Context, j *Journey) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Journey")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO journeys (user_id, goal_id, start_date, journey_state)
-		 VALUES ($1, $2, $3, $4) RETURNING id`,
+		 OUTPUT inserted.id
+		 VALUES (@p1, @p2, CAST(@p3 AS DATE), @p4)`,
 		j.UserID, j.Goal.ID, j.StartDate, j.JourneyState,
 	).Scan(&j.ID)
 	if err != nil {
 		return apperror.FromDB(err, "Ongoing journey")
 	}
 
-	_, err = tx.Exec(ctx,
-		`INSERT INTO active_journeys (user_id, active_journey_id) VALUES ($1, $2)`,
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO active_journeys (user_id, active_journey_id) VALUES (@p1, @p2)`,
 		j.UserID, j.ID,
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Ongoing journey")
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Journey")
+	return apperror.FromDB(tx.Commit(), "Journey")
 }
 
 // GetJourney returns the user's journey with this id. A journey of another
 // user is NotFound.
 func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id int64) (*Journey, error) {
-	j, err := scanJourney(db.Main.QueryRow(ctx,
-		journeySelect+` WHERE j.id = $1 AND j.user_id = $2`, id, userID,
+	j, err := scanJourney(db.Main.QueryRowContext(ctx,
+		journeySelect+` WHERE j.id = @p1 AND j.user_id = @p2`, id, userID,
 	))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
@@ -213,11 +221,11 @@ func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id i
 
 // GetActiveJourney returns the user's ongoing journey, or nil if they have none.
 func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID int64) (*Journey, error) {
-	j, err := scanJourney(db.Main.QueryRow(ctx,
-		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = $1)`,
+	j, err := scanJourney(db.Main.QueryRowContext(ctx,
+		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = @p1)`,
 		userID,
 	))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -228,16 +236,23 @@ func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID
 
 // ListJourneys returns all the user's journeys, most recently started first.
 func (r *JourneyAndGoalsRepository) ListJourneys(ctx context.Context, userID int64) ([]*Journey, error) {
-	rows, err := db.Main.Query(ctx,
-		journeySelect+` WHERE j.user_id = $1 ORDER BY j.start_date DESC, j.id DESC`, userID,
+	rows, err := db.Main.QueryContext(ctx,
+		journeySelect+` WHERE j.user_id = @p1 ORDER BY j.start_date DESC, j.id DESC`, userID,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
 	}
-	journeys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Journey, error) {
-		return scanJourney(row)
-	})
-	if err != nil {
+	defer rows.Close()
+
+	journeys := []*Journey{}
+	for rows.Next() {
+		j, err := scanJourney(rows)
+		if err != nil {
+			return nil, apperror.FromDB(err, "Journey")
+		}
+		journeys = append(journeys, j)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Journey")
 	}
 	return journeys, nil
@@ -247,29 +262,29 @@ func (r *JourneyAndGoalsRepository) ListJourneys(ctx context.Context, userID int
 // it as the user's active journey. If j is no longer ongoing (ended by a
 // concurrent request) it is a Conflict.
 func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Journey")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	tag, err := tx.Exec(ctx,
-		`UPDATE journeys SET journey_state = $3, till_date = $4, stopping_reason = $5
-		 WHERE id = $1 AND user_id = $2 AND journey_state = 'OnGoing'`,
+	res, err := tx.ExecContext(ctx,
+		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5
+		 WHERE id = @p1 AND user_id = @p2 AND journey_state = N'OnGoing'`,
 		j.ID, j.UserID, j.JourneyState, j.TillDate, j.StoppingReason,
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Journey")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.Conflict("Journey has already ended")
 	}
 
-	_, err = tx.Exec(ctx, `DELETE FROM active_journeys WHERE active_journey_id = $1`, j.ID)
+	_, err = tx.ExecContext(ctx, `DELETE FROM active_journeys WHERE active_journey_id = @p1`, j.ID)
 	if err != nil {
 		return apperror.FromDB(err, "Journey")
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Journey")
+	return apperror.FromDB(tx.Commit(), "Journey")
 }
 
 // ListJourneyDays returns, oldest first, every day of userID's from from to
@@ -280,7 +295,7 @@ func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) 
 // The body on a day is the user's latest physical profile created by the end
 // of that day (UTC); for days before their first profile, the first one.
 func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID int64, from time.Time, to *time.Time) ([]JourneyDay, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`WITH eaten AS (
 		     -- Macros are per 100 g of food; grams eaten = quantity * in_grams.
 		     SELECT d.date_time AS day,
@@ -294,38 +309,45 @@ func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID 
 		     LEFT JOIN macro_nutrients pro  ON pro.food_id = s.food_id  AND pro.nutrient = 'protein'
 		     LEFT JOIN macro_nutrients carb ON carb.food_id = s.food_id AND carb.nutrient = 'carbohydrate'
 		     LEFT JOIN macro_nutrients fat  ON fat.food_id = s.food_id  AND fat.nutrient = 'fat'
-		     WHERE d.user_id = $1 AND d.date_time >= $2 AND ($3::date IS NULL OR d.date_time <= $3)
+		     WHERE d.user_id = @p1 AND d.date_time >= CAST(@p2 AS DATE)
+		       AND (@p3 IS NULL OR d.date_time <= CAST(@p3 AS DATE))
 		     GROUP BY d.date_time
 		 )
 		 SELECT e.day, e.protein, e.carbohydrate, e.fat, COALESCE(a.steps, 0),
 		        p.weight, p.height, u.gender, u.date_of_birth
 		 FROM eaten e
-		 JOIN users u ON u.id = $1
-		 LEFT JOIN daily_activities a ON a.user_id = $1 AND a.activity_date = e.day
-		 LEFT JOIN LATERAL (
-		     SELECT weight, height
+		 JOIN users u ON u.id = @p1
+		 LEFT JOIN daily_activities a ON a.user_id = @p1 AND a.activity_date = e.day
+		 CROSS APPLY (SELECT TODATETIMEOFFSET(DATEADD(DAY, 1, CAST(e.day AS DATETIME2)), 0) AS day_end) de
+		 OUTER APPLY (
+		     SELECT TOP 1 weight, height
 		     FROM user_physical_profiles
-		     WHERE user_id = $1
+		     WHERE user_id = @p1
 		     -- Profiles created by the end of the day first, latest of them
 		     -- first; otherwise the earliest profile after it.
-		     ORDER BY created_at < (e.day + 1)::timestamp AT TIME ZONE 'UTC' DESC,
-		              CASE WHEN created_at < (e.day + 1)::timestamp AT TIME ZONE 'UTC' THEN created_at END DESC,
+		     ORDER BY CASE WHEN created_at < de.day_end THEN 0 ELSE 1 END,
+		              CASE WHEN created_at < de.day_end THEN created_at END DESC,
 		              created_at
-		     LIMIT 1
-		 ) p ON TRUE
+		 ) p
 		 ORDER BY e.day`,
 		userID, from, to,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
 	}
-	days, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (JourneyDay, error) {
+	defer rows.Close()
+
+	days := []JourneyDay{}
+	for rows.Next() {
 		var d JourneyDay
-		err := row.Scan(&d.Date, &d.Protein, &d.Carbohydrate, &d.Fat, &d.Steps,
+		err := rows.Scan(&d.Date, &d.Protein, &d.Carbohydrate, &d.Fat, &d.Steps,
 			&d.Weight, &d.Height, &d.Gender, &d.DateOfBirth)
-		return d, err
-	})
-	if err != nil {
+		if err != nil {
+			return nil, apperror.FromDB(err, "Journey")
+		}
+		days = append(days, d)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Journey")
 	}
 	return days, nil
@@ -334,14 +356,14 @@ func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID 
 // DeleteJourney removes one of the user's ended journeys. An ongoing journey
 // is a Conflict.
 func (r *JourneyAndGoalsRepository) DeleteJourney(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx,
-		`DELETE FROM journeys WHERE id = $1 AND user_id = $2 AND journey_state <> 'OnGoing'`,
+	res, err := db.Main.ExecContext(ctx,
+		`DELETE FROM journeys WHERE id = @p1 AND user_id = @p2 AND journey_state <> N'OnGoing'`,
 		id, userID,
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Journey")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.Conflict("Stop the journey before removing it")
 	}
 	return nil

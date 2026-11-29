@@ -2,10 +2,10 @@ package workouts
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"pt/core/apperror"
 	"pt/db"
@@ -20,12 +20,13 @@ type WorkoutsRepository struct{}
 // workoutsRepository is the one WorkoutsRepository the app uses.
 var workoutsRepository = &WorkoutsRepository{}
 
-// likeEscaper escapes LIKE wildcards so a search term matches literally.
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+// likeEscaper escapes LIKE wildcards so a search term matches literally. The
+// queries use ESCAPE '\'. "[" is a wildcard in SQL Server too.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `[`, `\[`)
 
 const workoutColumns = `id, user_id, name, description, image_url, active`
 
-func scanWorkout(row pgx.Row) (*Workout, error) {
+func scanWorkout(row db.Row) (*Workout, error) {
 	w := &Workout{}
 	err := row.Scan(&w.ID, &w.UserID, &w.Name, &w.Description, &w.ImageURL, &w.Active)
 	return w, err
@@ -33,14 +34,16 @@ func scanWorkout(row pgx.Row) (*Workout, error) {
 
 // CreateWorkout saves w and its volumes atomically and fills in its ID.
 func (r *WorkoutsRepository) CreateWorkout(ctx context.Context, w *Workout) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
-		`INSERT INTO workouts (user_id, name, description, image_url) VALUES ($1, $2, $3, $4) RETURNING id, active`,
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO workouts (user_id, name, description, image_url)
+		 OUTPUT inserted.id, inserted.active
+		 VALUES (@p1, @p2, @p3, @p4)`,
 		w.UserID, w.Name, w.Description, w.ImageURL,
 	).Scan(&w.ID, &w.Active)
 	if err != nil {
@@ -49,52 +52,59 @@ func (r *WorkoutsRepository) CreateWorkout(ctx context.Context, w *Workout) erro
 	if err := insertVolumes(ctx, tx, w); err != nil {
 		return err
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Workout")
+	return apperror.FromDB(tx.Commit(), "Workout")
 }
 
 // UpdateWorkout replaces the definition and volumes of the user's active
 // custom workout w. Default workouts and other users' workouts are NotFound.
 func (r *WorkoutsRepository) UpdateWorkout(ctx context.Context, w *Workout) error {
-	tx, err := db.Main.Begin(ctx)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	tag, err := tx.Exec(ctx,
-		`UPDATE workouts SET name = $3, description = $4, image_url = $5
-		 WHERE id = $1 AND user_id = $2 AND active`,
+	res, err := tx.ExecContext(ctx,
+		`UPDATE workouts SET name = @p3, description = @p4, image_url = @p5
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
 		w.ID, w.UserID, w.Name, w.Description, w.ImageURL,
 	)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Workout not found")
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM workout_volumes WHERE workout_id = $1`, w.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workout_volumes WHERE workout_id = @p1`, w.ID); err != nil {
 		return apperror.FromDB(err, "Workout volume")
 	}
 	if err := insertVolumes(ctx, tx, w); err != nil {
 		return err
 	}
-	return apperror.FromDB(tx.Commit(ctx), "Workout")
+	return apperror.FromDB(tx.Commit(), "Workout")
 }
 
-func insertVolumes(ctx context.Context, tx pgx.Tx, w *Workout) error {
+func insertVolumes(ctx context.Context, tx *sql.Tx, w *Workout) error {
 	if len(w.Volumes) == 0 {
 		return nil
 	}
-	muscles := make([]string, len(w.Volumes))
-	volumes := make([]float64, len(w.Volumes))
-	for i, v := range w.Volumes {
-		muscles[i] = string(v.MuscleCode)
-		volumes[i] = v.Volume
+	type volumeRow struct {
+		Muscle string
+		Volume float64
 	}
-	_, err := tx.Exec(ctx,
+	volumes := make([]volumeRow, len(w.Volumes))
+	for i, v := range w.Volumes {
+		volumes[i] = volumeRow{Muscle: string(v.MuscleCode), Volume: v.Volume}
+	}
+	volumesJSON, err := json.Marshal(volumes)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO workout_volumes (workout_id, muscle_code, volume)
-		 SELECT $1::bigint, m, v FROM unnest($2::text[], $3::float8[]) AS t(m, v)`,
-		w.ID, muscles, volumes,
+		 SELECT @p1, muscle_code, volume
+		 FROM OPENJSON(@p2) WITH (muscle_code NVARCHAR(MAX) '$.Muscle', volume FLOAT '$.Volume')`,
+		w.ID, string(volumesJSON),
 	)
 	return apperror.FromDB(err, "Workout volume")
 }
@@ -102,40 +112,55 @@ func insertVolumes(ctx context.Context, tx pgx.Tx, w *Workout) error {
 // ListWorkouts returns the active default workouts and userID's active custom
 // workouts, sorted by name. With a search term it returns at most 50 matching
 // workouts, best first: names starting with the term, then names with a word
-// starting with it, then names containing it.
+// starting with it, then names containing it. Matching ignores case (the
+// database collation is case-insensitive).
 func (r *WorkoutsRepository) ListWorkouts(ctx context.Context, userID int64, search string) ([]*Workout, error) {
-	var rows pgx.Rows
+	var rows *sql.Rows
 	var err error
 	if search == "" {
-		rows, err = db.Main.Query(ctx,
+		rows, err = db.Main.QueryContext(ctx,
 			`SELECT `+workoutColumns+` FROM workouts
-			 WHERE (user_id = $1 OR user_id IS NULL) AND active
+			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1
 			 ORDER BY name`,
 			userID)
 	} else {
-		rows, err = db.Main.Query(ctx,
-			`SELECT `+workoutColumns+` FROM workouts
-			 WHERE (user_id = $1 OR user_id IS NULL) AND active AND lower(name) LIKE '%' || $2 || '%'
+		rows, err = db.Main.QueryContext(ctx,
+			`SELECT TOP 50 `+workoutColumns+` FROM workouts
+			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1 AND name LIKE N'%' + @p2 + N'%' ESCAPE N'\'
 			 ORDER BY CASE
-			              WHEN lower(name) LIKE $2 || '%' THEN 0
-			              WHEN ' ' || lower(name) LIKE '% ' || $2 || '%' THEN 1
+			              WHEN name LIKE @p2 + N'%' ESCAPE N'\' THEN 0
+			              WHEN N' ' + name LIKE N'% ' + @p2 + N'%' ESCAPE N'\' THEN 1
 			              ELSE 2
 			          END,
-			          name
-			 LIMIT 50`,
-			userID, likeEscaper.Replace(strings.ToLower(search)))
+			          name`,
+			userID, likeEscaper.Replace(search))
 	}
 	if err != nil {
 		return nil, apperror.FromDB(err, "Workout")
 	}
-	workouts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Workout, error) {
-		return scanWorkout(row)
-	})
+	workouts, err := collectWorkouts(rows)
 	if err != nil {
-		return nil, apperror.FromDB(err, "Workout")
+		return nil, err
 	}
 	if err := r.fillWorkouts(ctx, userID, workouts); err != nil {
 		return nil, err
+	}
+	return workouts, nil
+}
+
+// collectWorkouts reads and closes workout rows.
+func collectWorkouts(rows *sql.Rows) ([]*Workout, error) {
+	defer rows.Close()
+	workouts := []*Workout{}
+	for rows.Next() {
+		w, err := scanWorkout(rows)
+		if err != nil {
+			return nil, apperror.FromDB(err, "Workout")
+		}
+		workouts = append(workouts, w)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apperror.FromDB(err, "Workout")
 	}
 	return workouts, nil
 }
@@ -147,18 +172,16 @@ func (r *WorkoutsRepository) GetWorkoutsByIDs(ctx context.Context, userID int64,
 	if len(ids) == 0 {
 		return byID, nil
 	}
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+workoutColumns+` FROM workouts
-		 WHERE id = ANY($1) AND (user_id = $2 OR user_id IS NULL)`,
-		ids, userID)
+		 WHERE id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND (user_id = @p2 OR user_id IS NULL)`,
+		db.IDsJSON(ids), userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Workout")
 	}
-	workouts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Workout, error) {
-		return scanWorkout(row)
-	})
+	workouts, err := collectWorkouts(rows)
 	if err != nil {
-		return nil, apperror.FromDB(err, "Workout")
+		return nil, err
 	}
 	if err := r.fillWorkouts(ctx, userID, workouts); err != nil {
 		return nil, err
@@ -191,9 +214,9 @@ func (r *WorkoutsRepository) GetWorkoutDetails(ctx context.Context, userID, id i
 		return nil, err
 	}
 	d := &WorkoutDetails{Workout: *w}
-	err = db.Main.QueryRow(ctx,
-		`SELECT (SELECT note FROM workout_notes WHERE workout_id = $1 AND user_id = $2),
-		        (SELECT drop_percent FROM workout_percentage_drops WHERE workout_id = $1 AND user_id = $2)`,
+	err = db.Main.QueryRowContext(ctx,
+		`SELECT (SELECT note FROM workout_notes WHERE workout_id = @p1 AND user_id = @p2),
+		        (SELECT drop_percent FROM workout_percentage_drops WHERE workout_id = @p1 AND user_id = @p2)`,
 		id, userID,
 	).Scan(&d.Note, &d.PercentageDrop)
 	if err != nil {
@@ -206,12 +229,12 @@ func (r *WorkoutsRepository) GetWorkoutDetails(ctx context.Context, userID, id i
 // catalog, but routines, sessions and sets keep pointing at it. Default
 // workouts are NotFound here.
 func (r *WorkoutsRepository) DeactivateWorkout(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx,
-		`UPDATE workouts SET active = FALSE WHERE id = $1 AND user_id = $2 AND active`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE workouts SET active = 0 WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Workout not found")
 	}
 	return nil
@@ -230,42 +253,59 @@ func (r *WorkoutsRepository) fillWorkouts(ctx context.Context, userID int64, wor
 		byID[w.ID] = w
 		ids = append(ids, w.ID)
 	}
+	idsJSON := db.IDsJSON(ids)
 
-	var workoutID int64
-
-	rows, err := db.Main.Query(ctx,
-		`SELECT workout_id, muscle_code, volume FROM workout_volumes
-		 WHERE workout_id = ANY($1) ORDER BY workout_id, muscle_code`,
-		ids)
-	if err != nil {
+	if err := fillVolumes(ctx, byID, idsJSON); err != nil {
 		return apperror.FromDB(err, "Workout volume")
 	}
-	var v WorkoutVolume
-	_, err = pgx.ForEachRow(rows, []any{&workoutID, &v.MuscleCode, &v.Volume}, func() error {
-		byID[workoutID].Volumes = append(byID[workoutID].Volumes, v)
-		return nil
-	})
-	if err != nil {
-		return apperror.FromDB(err, "Workout volume")
-	}
-
-	rows, err = db.Main.Query(ctx,
-		`SELECT workout_id, count(*) FROM workout_sets
-		 WHERE workout_id = ANY($1) AND user_id = $2 AND is_active
-		 GROUP BY workout_id`,
-		ids, userID)
-	if err != nil {
-		return apperror.FromDB(err, "Set")
-	}
-	var count int
-	_, err = pgx.ForEachRow(rows, []any{&workoutID, &count}, func() error {
-		byID[workoutID].ActiveSetCount = count
-		return nil
-	})
-	if err != nil {
+	if err := fillActiveSetCounts(ctx, byID, idsJSON, userID); err != nil {
 		return apperror.FromDB(err, "Set")
 	}
 	return nil
+}
+
+// fillVolumes appends the volumes of the workouts in idsJSON to byID.
+func fillVolumes(ctx context.Context, byID map[int64]*Workout, idsJSON string) error {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT workout_id, muscle_code, volume FROM workout_volumes
+		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY workout_id, muscle_code`,
+		idsJSON)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var workoutID int64
+		var v WorkoutVolume
+		if err := rows.Scan(&workoutID, &v.MuscleCode, &v.Volume); err != nil {
+			return err
+		}
+		byID[workoutID].Volumes = append(byID[workoutID].Volumes, v)
+	}
+	return rows.Err()
+}
+
+// fillActiveSetCounts sets userID's active set count on the workouts in
+// idsJSON.
+func fillActiveSetCounts(ctx context.Context, byID map[int64]*Workout, idsJSON string, userID int64) error {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT workout_id, COUNT(*) FROM workout_sets
+		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND user_id = @p2 AND is_active = 1
+		 GROUP BY workout_id`,
+		idsJSON, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var workoutID int64
+		var count int
+		if err := rows.Scan(&workoutID, &count); err != nil {
+			return err
+		}
+		byID[workoutID].ActiveSetCount = count
+	}
+	return rows.Err()
 }
 
 // ---------------------------------------------------------------------------
@@ -273,24 +313,30 @@ func (r *WorkoutsRepository) fillWorkouts(ctx context.Context, userID int64, wor
 // ---------------------------------------------------------------------------
 
 func (r *WorkoutsRepository) UpsertNote(ctx context.Context, userID, workoutID int64, note string) error {
-	_, err := db.Main.Exec(ctx,
-		`INSERT INTO workout_notes (workout_id, user_id, note) VALUES ($1, $2, $3)
-		 ON CONFLICT (workout_id, user_id) DO UPDATE SET note = EXCLUDED.note`,
+	_, err := db.Main.ExecContext(ctx,
+		`MERGE workout_notes WITH (HOLDLOCK) AS t
+		 USING (VALUES (@p1, @p2, @p3)) AS s (workout_id, user_id, note)
+		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
+		 WHEN MATCHED THEN UPDATE SET note = s.note
+		 WHEN NOT MATCHED THEN INSERT (workout_id, user_id, note) VALUES (s.workout_id, s.user_id, s.note);`,
 		workoutID, userID, note)
 	return apperror.FromDB(err, "Note")
 }
 
 // DeleteNote removes userID's note on the workout, if there is one.
 func (r *WorkoutsRepository) DeleteNote(ctx context.Context, userID, workoutID int64) error {
-	_, err := db.Main.Exec(ctx,
-		`DELETE FROM workout_notes WHERE workout_id = $1 AND user_id = $2`, workoutID, userID)
+	_, err := db.Main.ExecContext(ctx,
+		`DELETE FROM workout_notes WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
 	return apperror.FromDB(err, "Note")
 }
 
 func (r *WorkoutsRepository) UpsertPercentageDrop(ctx context.Context, userID, workoutID int64, dropPercent float64) error {
-	_, err := db.Main.Exec(ctx,
-		`INSERT INTO workout_percentage_drops (user_id, workout_id, drop_percent) VALUES ($1, $2, $3)
-		 ON CONFLICT (workout_id, user_id) DO UPDATE SET drop_percent = EXCLUDED.drop_percent`,
+	_, err := db.Main.ExecContext(ctx,
+		`MERGE workout_percentage_drops WITH (HOLDLOCK) AS t
+		 USING (VALUES (@p1, @p2, @p3)) AS s (user_id, workout_id, drop_percent)
+		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
+		 WHEN MATCHED THEN UPDATE SET drop_percent = s.drop_percent
+		 WHEN NOT MATCHED THEN INSERT (user_id, workout_id, drop_percent) VALUES (s.user_id, s.workout_id, s.drop_percent);`,
 		userID, workoutID, dropPercent)
 	return apperror.FromDB(err, "Percentage drop")
 }
@@ -298,8 +344,8 @@ func (r *WorkoutsRepository) UpsertPercentageDrop(ctx context.Context, userID, w
 // DeletePercentageDrop removes userID's percentage drop on the workout, if
 // there is one, so the app default applies again.
 func (r *WorkoutsRepository) DeletePercentageDrop(ctx context.Context, userID, workoutID int64) error {
-	_, err := db.Main.Exec(ctx,
-		`DELETE FROM workout_percentage_drops WHERE workout_id = $1 AND user_id = $2`, workoutID, userID)
+	_, err := db.Main.ExecContext(ctx,
+		`DELETE FROM workout_percentage_drops WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
 	return apperror.FromDB(err, "Percentage drop")
 }
 
@@ -312,8 +358,8 @@ const setColumns = `id, user_id, workout_id, value, is_active`
 // CreateSet saves s and fills in its ID. A set with the same weight on the
 // same workout is a Conflict.
 func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error {
-	err := db.Main.QueryRow(ctx,
-		`INSERT INTO workout_sets (user_id, workout_id, value, is_active) VALUES ($1, $2, $3, $4) RETURNING id`,
+	err := db.Main.QueryRowContext(ctx,
+		`INSERT INTO workout_sets (user_id, workout_id, value, is_active) OUTPUT inserted.id VALUES (@p1, @p2, @p3, @p4)`,
 		s.UserID, s.WorkoutID, s.Value, s.IsActive,
 	).Scan(&s.ID)
 	return apperror.FromDB(err, "Set with this weight")
@@ -323,9 +369,9 @@ func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error
 // by workout then lightest first, with their
 // logs and PR.
 func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+setColumns+` FROM workout_sets
-		 WHERE user_id = $1 AND ($2::bigint IS NULL OR workout_id = $2)
+		 WHERE user_id = @p1 AND (@p2 IS NULL OR workout_id = @p2)
 		 ORDER BY workout_id, value`,
 		userID, workoutID)
 	if err != nil {
@@ -337,8 +383,8 @@ func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workout
 // GetSet returns userID's set with its logs and PR. Another user's set is
 // NotFound.
 func (r *WorkoutsRepository) GetSet(ctx context.Context, userID, id int64) (*WorkoutSet, error) {
-	rows, err := db.Main.Query(ctx,
-		`SELECT `+setColumns+` FROM workout_sets WHERE id = $1 AND user_id = $2`, id, userID)
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT `+setColumns+` FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Set")
 	}
@@ -352,15 +398,19 @@ func (r *WorkoutsRepository) GetSet(ctx context.Context, userID, id int64) (*Wor
 	return sets[0], nil
 }
 
-// collectSets reads set rows and loads all their logs in one more query,
-// setting each set's PR to its best log.
-func collectSets(ctx context.Context, rows pgx.Rows) ([]*WorkoutSet, error) {
-	sets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*WorkoutSet, error) {
+// collectSets reads and closes set rows, then loads all their logs in one
+// more query, setting each set's PR to its best log.
+func collectSets(ctx context.Context, rows *sql.Rows) ([]*WorkoutSet, error) {
+	defer rows.Close()
+	sets := []*WorkoutSet{}
+	for rows.Next() {
 		s := &WorkoutSet{Logs: []WorkSetLog{}}
-		err := row.Scan(&s.ID, &s.UserID, &s.WorkoutID, &s.Value, &s.IsActive)
-		return s, err
-	})
-	if err != nil {
+		if err := rows.Scan(&s.ID, &s.UserID, &s.WorkoutID, &s.Value, &s.IsActive); err != nil {
+			return nil, apperror.FromDB(err, "Set")
+		}
+		sets = append(sets, s)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Set")
 	}
 	if len(sets) == 0 {
@@ -374,35 +424,38 @@ func collectSets(ctx context.Context, rows pgx.Rows) ([]*WorkoutSet, error) {
 		ids[i] = s.ID
 	}
 
-	logRows, err := db.Main.Query(ctx,
+	logRows, err := db.Main.QueryContext(ctx,
 		`SELECT id, workout_set_id, log_date, value, created_at FROM work_set_logs
-		 WHERE workout_set_id = ANY($1) ORDER BY log_date`,
-		ids)
+		 WHERE workout_set_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY log_date`,
+		db.IDsJSON(ids))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Log")
 	}
-	var l WorkSetLog
-	_, err = pgx.ForEachRow(logRows, []any{&l.ID, &l.WorkoutSetID, &l.LogDate, &l.Value, &l.CreatedAt}, func() error {
+	defer logRows.Close()
+	for logRows.Next() {
+		var l WorkSetLog
+		if err := logRows.Scan(&l.ID, &l.WorkoutSetID, &l.LogDate, &l.Value, &l.CreatedAt); err != nil {
+			return nil, apperror.FromDB(err, "Log")
+		}
 		s := byID[l.WorkoutSetID]
 		s.Logs = append(s.Logs, l)
 		if l.Value > s.PR {
 			s.PR = l.Value
 		}
-		return nil
-	})
-	if err != nil {
+	}
+	if err := logRows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Log")
 	}
 	return sets, nil
 }
 
 func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int64, isActive bool) error {
-	tag, err := db.Main.Exec(ctx,
-		`UPDATE workout_sets SET is_active = $3 WHERE id = $1 AND user_id = $2`, id, userID, isActive)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE workout_sets SET is_active = @p3 WHERE id = @p1 AND user_id = @p2`, id, userID, isActive)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Set not found")
 	}
 	return nil
@@ -410,11 +463,11 @@ func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int
 
 // DeleteSet removes userID's set and its logs.
 func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx, `DELETE FROM workout_sets WHERE id = $1 AND user_id = $2`, id, userID)
+	res, err := db.Main.ExecContext(ctx, `DELETE FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Set not found")
 	}
 	return nil
@@ -424,10 +477,13 @@ func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) er
 // existing log on that date, and fills in its ID and CreatedAt. The caller
 // must have checked the set belongs to the user.
 func (r *WorkoutsRepository) UpsertLog(ctx context.Context, l *WorkSetLog) error {
-	err := db.Main.QueryRow(ctx,
-		`INSERT INTO work_set_logs (workout_set_id, log_date, value) VALUES ($1, $2, $3)
-		 ON CONFLICT (workout_set_id, log_date) DO UPDATE SET value = EXCLUDED.value
-		 RETURNING id, created_at`,
+	err := db.Main.QueryRowContext(ctx,
+		`MERGE work_set_logs WITH (HOLDLOCK) AS t
+		 USING (VALUES (@p1, CAST(@p2 AS DATE), @p3)) AS s (workout_set_id, log_date, value)
+		    ON t.workout_set_id = s.workout_set_id AND t.log_date = s.log_date
+		 WHEN MATCHED THEN UPDATE SET value = s.value
+		 WHEN NOT MATCHED THEN INSERT (workout_set_id, log_date, value) VALUES (s.workout_set_id, s.log_date, s.value)
+		 OUTPUT inserted.id, inserted.created_at;`,
 		l.WorkoutSetID, l.LogDate, l.Value,
 	).Scan(&l.ID, &l.CreatedAt)
 	return apperror.FromDB(err, "Log")
@@ -435,14 +491,16 @@ func (r *WorkoutsRepository) UpsertLog(ctx context.Context, l *WorkSetLog) error
 
 // DeleteLog removes the log of userID's set on date.
 func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64, date time.Time) error {
-	tag, err := db.Main.Exec(ctx,
-		`DELETE FROM work_set_logs l USING workout_sets s
-		 WHERE l.workout_set_id = s.id AND s.id = $1 AND s.user_id = $2 AND l.log_date = $3`,
+	res, err := db.Main.ExecContext(ctx,
+		`DELETE l
+		 FROM work_set_logs l
+		 JOIN workout_sets s ON s.id = l.workout_set_id
+		 WHERE s.id = @p1 AND s.user_id = @p2 AND l.log_date = CAST(@p3 AS DATE)`,
 		setID, userID, date)
 	if err != nil {
 		return apperror.FromDB(err, "Log")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Log not found")
 	}
 	return nil
@@ -452,32 +510,34 @@ func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64,
 // with logs, the total per muscle of the logged workouts' current volumes,
 // oldest first. Dates with no logs are left out.
 func (r *WorkoutsRepository) ListDailyFatigue(ctx context.Context, userID int64, from, to time.Time) ([]*DailyFatigue, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT l.log_date, v.muscle_code, SUM(v.volume)
 		 FROM work_set_logs l
 		 JOIN workout_sets s    ON s.id = l.workout_set_id
 		 JOIN workout_volumes v ON v.workout_id = s.workout_id
-		 WHERE s.user_id = $1 AND l.log_date BETWEEN $2 AND $3
+		 WHERE s.user_id = @p1 AND l.log_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 GROUP BY l.log_date, v.muscle_code
 		 ORDER BY l.log_date`,
 		userID, from, to)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Fatigue")
 	}
+	defer rows.Close()
+
 	days := []*DailyFatigue{}
-	var (
-		date   time.Time
-		muscle Muscle
-		total  float64
-	)
-	_, err = pgx.ForEachRow(rows, []any{&date, &muscle, &total}, func() error {
+	for rows.Next() {
+		var date time.Time
+		var muscle Muscle
+		var total float64
+		if err := rows.Scan(&date, &muscle, &total); err != nil {
+			return nil, apperror.FromDB(err, "Fatigue")
+		}
 		if len(days) == 0 || !days[len(days)-1].Date.Equal(date) {
 			days = append(days, &DailyFatigue{Date: date, Muscles: map[Muscle]float64{}})
 		}
 		days[len(days)-1].Muscles[muscle] = total
-		return nil
-	})
-	if err != nil {
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Fatigue")
 	}
 	return days, nil

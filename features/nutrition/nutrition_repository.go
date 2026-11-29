@@ -2,11 +2,11 @@ package nutrition
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"pt/core/apperror"
 	"pt/db"
@@ -21,54 +21,127 @@ type NutritionRepository struct{}
 // nutritionRepository is the one NutritionRepository the app uses.
 var nutritionRepository = &NutritionRepository{}
 
-// likeEscaper escapes LIKE wildcards so a search term matches literally.
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+// likeEscaper escapes LIKE wildcards so a search term matches literally. The
+// queries use ESCAPE '\'. "[" is a wildcard in SQL Server too.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `[`, `\[`)
 
 // CreateFood saves f with its servings and nutrients atomically and fills in
 // their IDs.
 func (r *NutritionRepository) CreateFood(ctx context.Context, f *Food) error {
-	tx, err := db.Main.Begin(ctx)
+	// A food has up to ~35 child rows, so each child table gets one INSERT
+	// that reads its rows from a JSON array.
+	type servingRow struct {
+		Name    string
+		InGrams float64
+	}
+	type nutrientRow struct {
+		Nutrient string
+		Unit     string
+		Value    float64
+	}
+	servings := make([]servingRow, len(f.Servings))
+	for i, s := range f.Servings {
+		servings[i] = servingRow{Name: s.ServingsName, InGrams: s.InGrams}
+	}
+	macros := make([]nutrientRow, len(f.Macros))
+	for i, m := range f.Macros {
+		macros[i] = nutrientRow{Nutrient: string(m.Nutrient), Unit: m.Unit, Value: m.Value}
+	}
+	micros := make([]nutrientRow, len(f.Micros))
+	for i, m := range f.Micros {
+		micros[i] = nutrientRow{Nutrient: string(m.Nutrient), Unit: string(m.Unit), Value: m.Value}
+	}
+	servingsJSON, err := json.Marshal(servings)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+	macrosJSON, err := json.Marshal(macros)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+	microsJSON, err := json.Marshal(micros)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Food")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	err = tx.QueryRow(ctx,
-		`INSERT INTO foods (user_id, name, image_url) VALUES ($1, $2, $3) RETURNING id, active`,
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO foods (user_id, name, image_url) OUTPUT inserted.id, inserted.active VALUES (@p1, @p2, @p3)`,
 		f.UserID, f.Name, f.ImageURL,
 	).Scan(&f.ID, &f.Active)
 	if err != nil {
 		return apperror.FromDB(err, "Food")
 	}
 
-	// A food has up to ~35 child rows, so send them in one round trip.
-	batch := &pgx.Batch{}
+	// NVARCHAR(MAX) in the WITH clauses so a too-long value fails the INSERT
+	// instead of being cut short by OPENJSON.
+	servingIDs, err := insertReturningIDs(ctx, tx,
+		`INSERT INTO food_servings (food_id, servings_name, in_grams)
+		 OUTPUT inserted.id, inserted.servings_name
+		 SELECT @p1, name, in_grams FROM OPENJSON(@p2) WITH (name NVARCHAR(MAX) '$.Name', in_grams FLOAT '$.InGrams')`,
+		f.ID, string(servingsJSON))
+	if err != nil {
+		return apperror.FromDB(err, "Food serving")
+	}
 	for i := range f.Servings {
-		s := &f.Servings[i]
-		batch.Queue(
-			`INSERT INTO food_servings (food_id, servings_name, in_grams) VALUES ($1, $2, $3) RETURNING id`,
-			f.ID, s.ServingsName, s.InGrams,
-		).QueryRow(func(row pgx.Row) error { return row.Scan(&s.ID) })
-	}
-	for i := range f.Macros {
-		m := &f.Macros[i]
-		batch.Queue(
-			`INSERT INTO macro_nutrients (food_id, nutrient, unit, value) VALUES ($1, $2, $3, $4) RETURNING id`,
-			f.ID, m.Nutrient, m.Unit, m.Value,
-		).QueryRow(func(row pgx.Row) error { return row.Scan(&m.ID) })
-	}
-	for i := range f.Micros {
-		m := &f.Micros[i]
-		batch.Queue(
-			`INSERT INTO micro_nutrients (food_id, nutrient, unit, value) VALUES ($1, $2, $3, $4) RETURNING id`,
-			f.ID, m.Nutrient, m.Unit, m.Value,
-		).QueryRow(func(row pgx.Row) error { return row.Scan(&m.ID) })
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return apperror.FromDB(err, "Food")
+		f.Servings[i].ID = servingIDs[f.Servings[i].ServingsName]
 	}
 
-	return apperror.FromDB(tx.Commit(ctx), "Food")
+	macroIDs, err := insertReturningIDs(ctx, tx,
+		`INSERT INTO macro_nutrients (food_id, nutrient, unit, value)
+		 OUTPUT inserted.id, inserted.nutrient
+		 SELECT @p1, nutrient, unit, value
+		 FROM OPENJSON(@p2) WITH (nutrient NVARCHAR(MAX) '$.Nutrient', unit NVARCHAR(MAX) '$.Unit', value FLOAT '$.Value')`,
+		f.ID, string(macrosJSON))
+	if err != nil {
+		return apperror.FromDB(err, "Macro nutrient")
+	}
+	for i := range f.Macros {
+		f.Macros[i].ID = macroIDs[string(f.Macros[i].Nutrient)]
+	}
+
+	microIDs, err := insertReturningIDs(ctx, tx,
+		`INSERT INTO micro_nutrients (food_id, nutrient, unit, value)
+		 OUTPUT inserted.id, inserted.nutrient
+		 SELECT @p1, nutrient, unit, value
+		 FROM OPENJSON(@p2) WITH (nutrient NVARCHAR(MAX) '$.Nutrient', unit NVARCHAR(MAX) '$.Unit', value FLOAT '$.Value')`,
+		f.ID, string(microsJSON))
+	if err != nil {
+		return apperror.FromDB(err, "Micro nutrient")
+	}
+	for i := range f.Micros {
+		f.Micros[i].ID = microIDs[string(f.Micros[i].Nutrient)]
+	}
+
+	return apperror.FromDB(tx.Commit(), "Food")
+}
+
+// insertReturningIDs runs a multi-row INSERT that has
+// OUTPUT inserted.id, inserted.<key>, and returns the new IDs by key. OUTPUT
+// rows come in no set order, so a column that is unique within the insert is
+// what ties each new ID back to its row.
+func insertReturningIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	ids := make(map[string]int64)
+	for rows.Next() {
+		var id int64
+		var key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, err
+		}
+		ids[key] = id
+	}
+	return ids, rows.Err()
 }
 
 // GetFoodByID returns a default food or userID's custom food, with its
@@ -89,10 +162,10 @@ func (r *NutritionRepository) GetFoodByID(ctx context.Context, userID, id int64)
 // servingID belongs to.
 func (r *NutritionRepository) GetFoodByServingID(ctx context.Context, userID, servingID int64) (*Food, error) {
 	var foodID int64
-	err := db.Main.QueryRow(ctx,
+	err := db.Main.QueryRowContext(ctx,
 		`SELECT s.food_id FROM food_servings s
 		 JOIN foods f ON f.id = s.food_id
-		 WHERE s.id = $1 AND (f.user_id = $2 OR f.user_id IS NULL)`,
+		 WHERE s.id = @p1 AND (f.user_id = @p2 OR f.user_id IS NULL)`,
 		servingID, userID,
 	).Scan(&foodID)
 	if err != nil {
@@ -104,38 +177,43 @@ func (r *NutritionRepository) GetFoodByServingID(ctx context.Context, userID, se
 // ListFoods returns the active default foods and userID's active custom foods,
 // sorted by name. With a search term it returns at most 50 matching foods,
 // best first: names starting with the term, then names with a word starting
-// with it, then names containing it.
+// with it, then names containing it. Matching ignores case (the database
+// collation is case-insensitive).
 func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, search string) ([]*Food, error) {
-	var rows pgx.Rows
+	var rows *sql.Rows
 	var err error
 	if search == "" {
-		rows, err = db.Main.Query(ctx,
+		rows, err = db.Main.QueryContext(ctx,
 			`SELECT id, user_id, name, image_url, active FROM foods
-			 WHERE (user_id = $1 OR user_id IS NULL) AND active
+			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1
 			 ORDER BY name`,
 			userID)
 	} else {
-		rows, err = db.Main.Query(ctx,
-			`SELECT id, user_id, name, image_url, active FROM foods
-			 WHERE (user_id = $1 OR user_id IS NULL) AND active AND lower(name) LIKE '%' || $2 || '%'
+		rows, err = db.Main.QueryContext(ctx,
+			`SELECT TOP 50 id, user_id, name, image_url, active FROM foods
+			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1 AND name LIKE N'%' + @p2 + N'%' ESCAPE N'\'
 			 ORDER BY CASE
-			              WHEN lower(name) LIKE $2 || '%' THEN 0
-			              WHEN ' ' || lower(name) LIKE '% ' || $2 || '%' THEN 1
+			              WHEN name LIKE @p2 + N'%' ESCAPE N'\' THEN 0
+			              WHEN N' ' + name LIKE N'% ' + @p2 + N'%' ESCAPE N'\' THEN 1
 			              ELSE 2
 			          END,
-			          name
-			 LIMIT 50`,
-			userID, likeEscaper.Replace(strings.ToLower(search)))
+			          name`,
+			userID, likeEscaper.Replace(search))
 	}
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
-	foods, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Food, error) {
+	defer rows.Close()
+
+	foods := []*Food{}
+	for rows.Next() {
 		f := &Food{}
-		err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.ImageURL, &f.Active)
-		return f, err
-	})
-	if err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.Name, &f.ImageURL, &f.Active); err != nil {
+			return nil, apperror.FromDB(err, "Food")
+		}
+		foods = append(foods, f)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
 
@@ -148,22 +226,32 @@ func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, searc
 // SuggestFoods returns the active foods userID logged in mealCode meals
 // between from and to (inclusive), most recently eaten first.
 func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time) ([]*Food, error) {
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT s.food_id
 		 FROM logged_foods lf
 		 JOIN meals m         ON m.id = lf.meal_id
 		 JOIN days d          ON d.id = m.day_id
 		 JOIN food_servings s ON s.id = lf.serving_id
 		 JOIN foods f         ON f.id = s.food_id
-		 WHERE d.user_id = $1 AND m.meal_code = $2 AND d.date_time BETWEEN $3 AND $4 AND f.active
+		 WHERE d.user_id = @p1 AND m.meal_code = @p2
+		   AND d.date_time BETWEEN CAST(@p3 AS DATE) AND CAST(@p4 AS DATE) AND f.active = 1
 		 GROUP BY s.food_id
-		 ORDER BY max(d.date_time) DESC, max(lf.id) DESC`,
+		 ORDER BY MAX(d.date_time) DESC, MAX(lf.id) DESC`,
 		userID, mealCode, from, to)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
+	defer rows.Close()
+
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, apperror.FromDB(err, "Food")
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
 
@@ -181,12 +269,12 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 // DeactivateFood soft-deletes userID's custom food: it leaves the catalog but
 // stays on the days it was logged. Default foods are NotFound here.
 func (r *NutritionRepository) DeactivateFood(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx,
-		`UPDATE foods SET active = FALSE WHERE id = $1 AND user_id = $2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE foods SET active = 0 WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Food")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Food not found")
 	}
 	return nil
@@ -199,7 +287,7 @@ func (r *NutritionRepository) ListDays(ctx context.Context, userID int64, from, 
 	// One row per logged food. A meal with nothing logged comes back once with
 	// NULL logged-food columns. Meals is an inner join because a day is always
 	// stored together with its meals (see AddLoggedFood).
-	rows, err := db.Main.Query(ctx,
+	rows, err := db.Main.QueryContext(ctx,
 		`SELECT d.id, d.date_time, m.id, m.meal_code, m.sort_order,
 		        lf.id, lf.quantity, s.id, s.servings_name, s.in_grams,
 		        f.id, f.user_id, f.name, f.image_url, f.active
@@ -208,7 +296,7 @@ func (r *NutritionRepository) ListDays(ctx context.Context, userID int64, from, 
 		 LEFT JOIN logged_foods lf ON lf.meal_id = m.id
 		 LEFT JOIN food_servings s ON s.id = lf.serving_id
 		 LEFT JOIN foods f         ON f.id = s.food_id
-		 WHERE d.user_id = $1 AND d.date_time BETWEEN $2 AND $3
+		 WHERE d.user_id = @p1 AND d.date_time BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 ORDER BY d.date_time, m.sort_order, m.id, lf.id`,
 		userID, from, to)
 	if err != nil {
@@ -283,23 +371,40 @@ func (r *NutritionRepository) ListDays(ctx context.Context, userID int64, from, 
 // fills in lf.ID. If that day isn't stored yet, day and day.Meals are created
 // first in the same transaction, and their IDs are filled in.
 func (r *NutritionRepository) AddLoggedFood(ctx context.Context, day *Day, mealCode MealCode, lf *LoggedFood) error {
-	tx, err := db.Main.Begin(ctx)
+	type mealRow struct {
+		MealCode string
+		Order    int64
+	}
+	meals := make([]mealRow, len(day.Meals))
+	for i, m := range day.Meals {
+		meals[i] = mealRow{MealCode: string(m.MealCode), Order: m.Order}
+	}
+	mealsJSON, err := json.Marshal(meals)
+	if err != nil {
+		return apperror.Internal(err)
+	}
+
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Day")
 	}
-	defer tx.Rollback(ctx) // undoes everything below unless Commit runs
+	defer tx.Rollback() // undoes everything below unless Commit runs
 
-	// DO NOTHING returns no row when the day already exists.
-	err = tx.QueryRow(ctx,
-		`INSERT INTO days (user_id, date_time) VALUES ($1, $2)
-		 ON CONFLICT (user_id, date_time) DO NOTHING
-		 RETURNING id`,
+	// Inserts nothing, so returns no row, when the day already exists.
+	// UPDLOCK, HOLDLOCK keeps a concurrent request from inserting the same day
+	// between the check and the insert.
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO days (user_id, date_time)
+		 OUTPUT inserted.id
+		 SELECT @p1, CAST(@p2 AS DATE)
+		 WHERE NOT EXISTS (SELECT 1 FROM days WITH (UPDLOCK, HOLDLOCK)
+		                   WHERE user_id = @p1 AND date_time = CAST(@p2 AS DATE))`,
 		day.UserID, day.DateTime,
 	).Scan(&day.ID)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		err = tx.QueryRow(ctx,
-			`SELECT id FROM days WHERE user_id = $1 AND date_time = $2`,
+	case errors.Is(err, sql.ErrNoRows):
+		err = tx.QueryRowContext(ctx,
+			`SELECT id FROM days WHERE user_id = @p1 AND date_time = CAST(@p2 AS DATE)`,
 			day.UserID, day.DateTime,
 		).Scan(&day.ID)
 		if err != nil {
@@ -308,47 +413,51 @@ func (r *NutritionRepository) AddLoggedFood(ctx context.Context, day *Day, mealC
 	case err != nil:
 		return apperror.FromDB(err, "Day")
 	default:
-		batch := &pgx.Batch{}
-		for _, m := range day.Meals {
-			batch.Queue(
-				`INSERT INTO meals (day_id, meal_code, sort_order) VALUES ($1, $2, $3) RETURNING id`,
-				day.ID, m.MealCode, m.Order,
-			).QueryRow(func(row pgx.Row) error { return row.Scan(&m.ID) })
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		mealIDs, err := insertReturningIDs(ctx, tx,
+			`INSERT INTO meals (day_id, meal_code, sort_order)
+			 OUTPUT inserted.id, inserted.meal_code
+			 SELECT @p1, meal_code, sort_order
+			 FROM OPENJSON(@p2) WITH (meal_code NVARCHAR(MAX) '$.MealCode', sort_order INT '$.Order')`,
+			day.ID, string(mealsJSON))
+		if err != nil {
 			return apperror.FromDB(err, "Meal")
+		}
+		for _, m := range day.Meals {
+			m.ID = mealIDs[string(m.MealCode)]
 		}
 	}
 
 	// No row means the day has no such meal.
-	err = tx.QueryRow(ctx,
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO logged_foods (meal_id, serving_id, quantity)
-		 SELECT id, $3, $4 FROM meals WHERE day_id = $1 AND meal_code = $2
-		 RETURNING id`,
+		 OUTPUT inserted.id
+		 SELECT id, @p3, @p4 FROM meals WHERE day_id = @p1 AND meal_code = @p2`,
 		day.ID, mealCode, lf.Serving.ID, lf.Quantity,
 	).Scan(&lf.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return apperror.NotFound("Meal not found")
 	}
 	if err != nil {
 		return apperror.FromDB(err, "Logged food")
 	}
 
-	return apperror.FromDB(tx.Commit(ctx), "Logged food")
+	return apperror.FromDB(tx.Commit(), "Logged food")
 }
 
 // UpdateLoggedFood changes the serving and quantity of userID's logged food
 // lf.ID.
 func (r *NutritionRepository) UpdateLoggedFood(ctx context.Context, userID int64, lf *LoggedFood) error {
-	tag, err := db.Main.Exec(ctx,
-		`UPDATE logged_foods lf SET serving_id = $2, quantity = $3
-		 FROM meals m JOIN days d ON d.id = m.day_id
-		 WHERE lf.id = $1 AND m.id = lf.meal_id AND d.user_id = $4`,
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE lf SET serving_id = @p2, quantity = @p3
+		 FROM logged_foods lf
+		 JOIN meals m ON m.id = lf.meal_id
+		 JOIN days d  ON d.id = m.day_id
+		 WHERE lf.id = @p1 AND d.user_id = @p4`,
 		lf.ID, lf.Serving.ID, lf.Quantity, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Logged food")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Logged food not found")
 	}
 	return nil
@@ -356,15 +465,17 @@ func (r *NutritionRepository) UpdateLoggedFood(ctx context.Context, userID int64
 
 // DeleteLoggedFood removes userID's logged food id. Its day stays stored.
 func (r *NutritionRepository) DeleteLoggedFood(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx,
-		`DELETE FROM logged_foods lf
-		 USING meals m, days d
-		 WHERE lf.id = $1 AND m.id = lf.meal_id AND d.id = m.day_id AND d.user_id = $2`,
+	res, err := db.Main.ExecContext(ctx,
+		`DELETE lf
+		 FROM logged_foods lf
+		 JOIN meals m ON m.id = lf.meal_id
+		 JOIN days d  ON d.id = m.day_id
+		 WHERE lf.id = @p1 AND d.user_id = @p2`,
 		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Logged food")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Logged food not found")
 	}
 	return nil
@@ -379,17 +490,24 @@ func (r *NutritionRepository) foodsByIDs(ctx context.Context, ids []int64) (map[
 		return byID, nil
 	}
 
-	rows, err := db.Main.Query(ctx,
-		`SELECT id, user_id, name, image_url, active FROM foods WHERE id = ANY($1)`, ids)
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT id, user_id, name, image_url, active FROM foods
+		 WHERE id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1))`,
+		db.IDsJSON(ids))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
-	foods, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Food, error) {
+	defer rows.Close()
+
+	foods := []*Food{}
+	for rows.Next() {
 		f := &Food{}
-		err := row.Scan(&f.ID, &f.UserID, &f.Name, &f.ImageURL, &f.Active)
-		return f, err
-	})
-	if err != nil {
+		if err := rows.Scan(&f.ID, &f.UserID, &f.Name, &f.ImageURL, &f.Active); err != nil {
+			return nil, apperror.FromDB(err, "Food")
+		}
+		foods = append(foods, f)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
 
@@ -417,52 +535,79 @@ func (r *NutritionRepository) fillFoodDetails(ctx context.Context, foods []*Food
 		byID[f.ID] = f
 		ids = append(ids, f.ID)
 	}
+	idsJSON := db.IDsJSON(ids)
 
-	var foodID int64
-
-	rows, err := db.Main.Query(ctx,
-		`SELECT food_id, id, servings_name, in_grams FROM food_servings WHERE food_id = ANY($1) ORDER BY id`,
-		ids)
-	if err != nil {
+	if err := fillServings(ctx, byID, idsJSON); err != nil {
 		return apperror.FromDB(err, "Food serving")
 	}
-	var s FoodServing
-	_, err = pgx.ForEachRow(rows, []any{&foodID, &s.ID, &s.ServingsName, &s.InGrams}, func() error {
-		byID[foodID].Servings = append(byID[foodID].Servings, s)
-		return nil
-	})
-	if err != nil {
-		return apperror.FromDB(err, "Food serving")
-	}
-
-	rows, err = db.Main.Query(ctx,
-		`SELECT food_id, id, nutrient, unit, value FROM macro_nutrients WHERE food_id = ANY($1) ORDER BY id`,
-		ids)
-	if err != nil {
+	if err := fillMacros(ctx, byID, idsJSON); err != nil {
 		return apperror.FromDB(err, "Macro nutrient")
 	}
-	var macro MacroNutrients
-	_, err = pgx.ForEachRow(rows, []any{&foodID, &macro.ID, &macro.Nutrient, &macro.Unit, &macro.Value}, func() error {
-		byID[foodID].Macros = append(byID[foodID].Macros, macro)
-		return nil
-	})
-	if err != nil {
-		return apperror.FromDB(err, "Macro nutrient")
-	}
-
-	rows, err = db.Main.Query(ctx,
-		`SELECT food_id, id, nutrient, unit, value FROM micro_nutrients WHERE food_id = ANY($1) ORDER BY id`,
-		ids)
-	if err != nil {
-		return apperror.FromDB(err, "Micro nutrient")
-	}
-	var micro MicroNutrients
-	_, err = pgx.ForEachRow(rows, []any{&foodID, &micro.ID, &micro.Nutrient, &micro.Unit, &micro.Value}, func() error {
-		byID[foodID].Micros = append(byID[foodID].Micros, micro)
-		return nil
-	})
-	if err != nil {
+	if err := fillMicros(ctx, byID, idsJSON); err != nil {
 		return apperror.FromDB(err, "Micro nutrient")
 	}
 	return nil
+}
+
+// fillServings appends the servings of the foods in idsJSON to byID.
+func fillServings(ctx context.Context, byID map[int64]*Food, idsJSON string) error {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT food_id, id, servings_name, in_grams FROM food_servings
+		 WHERE food_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY id`,
+		idsJSON)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var foodID int64
+		var s FoodServing
+		if err := rows.Scan(&foodID, &s.ID, &s.ServingsName, &s.InGrams); err != nil {
+			return err
+		}
+		byID[foodID].Servings = append(byID[foodID].Servings, s)
+	}
+	return rows.Err()
+}
+
+// fillMacros appends the macros of the foods in idsJSON to byID.
+func fillMacros(ctx context.Context, byID map[int64]*Food, idsJSON string) error {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT food_id, id, nutrient, unit, value FROM macro_nutrients
+		 WHERE food_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY id`,
+		idsJSON)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var foodID int64
+		var m MacroNutrients
+		if err := rows.Scan(&foodID, &m.ID, &m.Nutrient, &m.Unit, &m.Value); err != nil {
+			return err
+		}
+		byID[foodID].Macros = append(byID[foodID].Macros, m)
+	}
+	return rows.Err()
+}
+
+// fillMicros appends the micros of the foods in idsJSON to byID.
+func fillMicros(ctx context.Context, byID map[int64]*Food, idsJSON string) error {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT food_id, id, nutrient, unit, value FROM micro_nutrients
+		 WHERE food_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) ORDER BY id`,
+		idsJSON)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var foodID int64
+		var m MicroNutrients
+		if err := rows.Scan(&foodID, &m.ID, &m.Nutrient, &m.Unit, &m.Value); err != nil {
+			return err
+		}
+		byID[foodID].Micros = append(byID[foodID].Micros, m)
+	}
+	return rows.Err()
 }

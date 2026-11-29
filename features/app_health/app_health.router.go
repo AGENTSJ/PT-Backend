@@ -12,7 +12,7 @@ var appHealthRoutes = http.NewServeMux()
 // GetAppHealthRoutes serves /health (mounted at "/health").
 func GetAppHealthRoutes() *http.ServeMux {
 	appHealthRoutes.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		if err := db.Main.Ping(r.Context()); err != nil {
+		if err := db.Main.PingContext(r.Context()); err != nil {
 			httpx.Fail(w, apperror.Unavailable("Database unavailable").Wrap(err))
 			return
 		}

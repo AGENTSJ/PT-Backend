@@ -3,8 +3,6 @@ package advices
 import (
 	"context"
 
-	"github.com/jackc/pgx/v5"
-
 	"pt/core/apperror"
 	"pt/db"
 	. "pt/features/advices/models"
@@ -19,7 +17,7 @@ var advicesRepository = &AdvicesRepository{}
 
 const adviceColumns = `id, user_id, title, description, conditions, category, status, created_at`
 
-func scanAdvice(row pgx.Row) (*Advice, error) {
+func scanAdvice(row db.Row) (*Advice, error) {
 	a := &Advice{}
 	err := row.Scan(&a.ID, &a.UserID, &a.Title, &a.Description, &a.Conditions, &a.Category, &a.Status, &a.CreatedAt)
 	return a, err
@@ -27,9 +25,10 @@ func scanAdvice(row pgx.Row) (*Advice, error) {
 
 // CreateAdvice saves a and fills in its ID and CreatedAt.
 func (r *AdvicesRepository) CreateAdvice(ctx context.Context, a *Advice) error {
-	err := db.Main.QueryRow(ctx,
+	err := db.Main.QueryRowContext(ctx,
 		`INSERT INTO advices (user_id, title, description, conditions, category, status)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at`,
+		 OUTPUT inserted.id, inserted.created_at
+		 VALUES (@p1, @p2, @p3, @p4, @p5, @p6)`,
 		a.UserID, a.Title, a.Description, a.Conditions, a.Category, a.Status,
 	).Scan(&a.ID, &a.CreatedAt)
 	return apperror.FromDB(err, "Advice")
@@ -37,15 +36,22 @@ func (r *AdvicesRepository) CreateAdvice(ctx context.Context, a *Advice) error {
 
 // ListAdvices returns all userID's advices, newest first.
 func (r *AdvicesRepository) ListAdvices(ctx context.Context, userID int64) ([]*Advice, error) {
-	rows, err := db.Main.Query(ctx,
-		`SELECT `+adviceColumns+` FROM advices WHERE user_id = $1 ORDER BY created_at DESC, id DESC`, userID)
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT `+adviceColumns+` FROM advices WHERE user_id = @p1 ORDER BY created_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Advice")
 	}
-	advices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Advice, error) {
-		return scanAdvice(row)
-	})
-	if err != nil {
+	defer rows.Close()
+
+	advices := []*Advice{}
+	for rows.Next() {
+		a, err := scanAdvice(rows)
+		if err != nil {
+			return nil, apperror.FromDB(err, "Advice")
+		}
+		advices = append(advices, a)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Advice")
 	}
 	return advices, nil
@@ -53,8 +59,11 @@ func (r *AdvicesRepository) ListAdvices(ctx context.Context, userID int64) ([]*A
 
 // UpdateAdviceStatus sets the status of userID's advice and returns it.
 func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id int64, status AdviceStatus) (*Advice, error) {
-	a, err := scanAdvice(db.Main.QueryRow(ctx,
-		`UPDATE advices SET status = $3 WHERE id = $1 AND user_id = $2 RETURNING `+adviceColumns,
+	a, err := scanAdvice(db.Main.QueryRowContext(ctx,
+		`UPDATE advices SET status = @p3
+		 OUTPUT inserted.id, inserted.user_id, inserted.title, inserted.description, inserted.conditions,
+		        inserted.category, inserted.status, inserted.created_at
+		 WHERE id = @p1 AND user_id = @p2`,
 		id, userID, status))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Advice")
@@ -63,11 +72,11 @@ func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id i
 }
 
 func (r *AdvicesRepository) DeleteAdvice(ctx context.Context, userID, id int64) error {
-	tag, err := db.Main.Exec(ctx, `DELETE FROM advices WHERE id = $1 AND user_id = $2`, id, userID)
+	res, err := db.Main.ExecContext(ctx, `DELETE FROM advices WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Advice")
 	}
-	if tag.RowsAffected() == 0 {
+	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Advice not found")
 	}
 	return nil
