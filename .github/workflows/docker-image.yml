@@ -1,5 +1,5 @@
 
-name: Build and Push Docker Image
+name: Build and Deploy Backend
 
 on:
   push:
@@ -10,9 +10,22 @@ permissions:
   contents: read
   id-token: write
 
+# Prevent overlapping deployments and migrations.
+concurrency:
+  group: production-deployment
+  cancel-in-progress: false
+
 jobs:
-  build:
+  deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      ACR_LOGIN_SERVER: agentsjpt.azurecr.io
+      IMAGE_NAME: pt-backend
+      RESOURCE_GROUP: performance-tracker
+      MIGRATION_JOB: pt-migration-job
+      CONTAINER_APP: ptserver
 
     steps:
       - name: Checkout code
@@ -25,11 +38,76 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Install Container Apps CLI extension
+        run: |
+          az extension add --name containerapp --allow-preview true
+
       - name: Login to ACR
         run: az acr login --name agentsjpt
 
       - name: Build Docker image
-        run: docker build -t agentsjpt.azurecr.io/pt-backend:latest .
+        run: |
+          IMAGE_TAG=${GITHUB_SHA}
+          docker build -t $ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG .
+          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_ENV
 
       - name: Push Docker image
-        run: docker push agentsjpt.azurecr.io/pt-backend:latest
+        run: |
+          docker push $ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG
+
+      - name: Update Migration Job Image
+        run: |
+          az containerapp job update \
+            --name $MIGRATION_JOB \
+            --resource-group $RESOURCE_GROUP \
+            --image $ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG
+
+      - name: Start Migration Job
+        id: migration
+        run: |
+          EXECUTION=$(az containerapp job start \
+            --name $MIGRATION_JOB \
+            --resource-group $RESOURCE_GROUP \
+            --query name -o tsv)
+
+          echo "Execution started: $EXECUTION"
+          echo "execution=$EXECUTION" >> $GITHUB_OUTPUT
+
+      - name: Wait for Migration Completion
+        env:
+          EXECUTION: ${{ steps.migration.outputs.execution }}
+        run: |
+          for i in {1..180}; do
+            STATUS=$(az containerapp job execution show \
+              --name $MIGRATION_JOB \
+              --resource-group $RESOURCE_GROUP \
+              --job-execution-name "$EXECUTION" \
+              --query properties.status -o tsv)
+
+            echo "Migration status: $STATUS"
+
+            if [ "$STATUS" = "Succeeded" ]; then
+              echo "Migrations completed successfully."
+              exit 0
+            fi
+
+            if [ "$STATUS" = "Failed" ] || [ "$STATUS" = "Stopped" ]; then
+              echo "Migration execution ended with status: $STATUS"
+              exit 1
+            fi
+
+            sleep 5
+          done
+
+          echo "Migration timed out after 15 minutes."
+          exit 1
+
+      - name: Deploy API
+        run: |
+          az containerapp update \
+            --name $CONTAINER_APP \
+            --resource-group $RESOURCE_GROUP \
+            --image $ACR_LOGIN_SERVER/$IMAGE_NAME:$IMAGE_TAG
+
+      - name: Deployment Complete
+        run: echo "Backend deployment completed successfully."

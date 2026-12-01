@@ -119,8 +119,8 @@ func (s *WorkoutsService) ResetPercentageDrop(ctx context.Context, userID, worko
 // maxFatigueRange is the widest from..to range for fatigue, in days.
 const maxFatigueRange = 366
 
-// CreateSet adds an active set at a new weight to a workout still in the
-// catalog.
+// CreateSet adds an active set to a workout still in the catalog. Several
+// sets can share a weight.
 func (s *WorkoutsService) CreateSet(ctx context.Context, userID int64, req CreateWorkoutSetRequest) (*WorkoutSet, error) {
 	if _, err := s.GetActiveWorkout(ctx, userID, req.WorkoutID); err != nil {
 		return nil, err

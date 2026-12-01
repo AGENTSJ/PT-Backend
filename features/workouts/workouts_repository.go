@@ -355,24 +355,23 @@ func (r *WorkoutsRepository) DeletePercentageDrop(ctx context.Context, userID, w
 
 const setColumns = `id, user_id, workout_id, value, is_active`
 
-// CreateSet saves s and fills in its ID. A set with the same weight on the
-// same workout is a Conflict.
+// CreateSet saves s and fills in its ID.
 func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error {
 	err := db.Main.QueryRowContext(ctx,
 		`INSERT INTO workout_sets (user_id, workout_id, value, is_active) OUTPUT inserted.id VALUES (@p1, @p2, @p3, @p4)`,
 		s.UserID, s.WorkoutID, s.Value, s.IsActive,
 	).Scan(&s.ID)
-	return apperror.FromDB(err, "Set with this weight")
+	return apperror.FromDB(err, "Set")
 }
 
 // ListSets returns userID's sets of workoutID (all their sets when nil),
-// by workout then lightest first, with their
-// logs and PR.
+// by workout then lightest first (oldest first at the same weight), with
+// their logs and PR.
 func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+setColumns+` FROM workout_sets
 		 WHERE user_id = @p1 AND (@p2 IS NULL OR workout_id = @p2)
-		 ORDER BY workout_id, value`,
+		 ORDER BY workout_id, value, id`,
 		userID, workoutID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Set")
