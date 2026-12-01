@@ -154,7 +154,7 @@ one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 | PUT    | `/workouts/{id}/note`                                      | Save your note `{note}`; blank removes it                               |
 | PUT    | `/workouts/{id}/percentage-drop`                           | Save `{percentageDrop}` (0 to <100)                                     |
 | DELETE | `/workouts/{id}/percentage-drop`                           | Back to the app default (`percentageDrop` null)                        |
-| POST   | `/sets`                                                    | Add a set `{workoutId, value}` (kg); weights are unique per workout   |
+| POST   | `/sets`                                                    | Add a set `{workoutId, value}` (kg); several sets can share a weight  |
 | GET    | `/sets?workoutId=`                                         | Your sets of a workout, lightest first, with logs and `pr`; without `workoutId`, all your sets (by workout) |
 | PUT    | `/sets/{id}`                                               | Enable or disable a set `{isActive}`                                   |
 | DELETE | `/sets/{id}`                                               | Remove a set and its logs                                              |
