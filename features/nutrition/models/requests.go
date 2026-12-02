@@ -1,5 +1,7 @@
 package models
 
+import "pt/core"
+
 type CreateFoodRequest struct {
 	Name     string                     `json:"name"     validate:"notblank,max=100"`
 	ImageURL *string                    `json:"imageUrl"`
@@ -30,4 +32,14 @@ type CreateMicroRequest struct {
 type LoggedFoodRequest struct {
 	ServingID int64   `json:"servingId" validate:"gt=0"`
 	Quantity  float64 `json:"quantity"  validate:"gt=0"`
+}
+
+// ListFoodsRequest is GET /foods?search=&myFoodsOnly=&page=&limit=. Search
+// narrows the catalog to names containing it; "" lists every food.
+// MyFoodsOnly (optional, default false) leaves out the app's default foods,
+// so only foods the user created are listed.
+type ListFoodsRequest struct {
+	Search      string `json:"search"`
+	MyFoodsOnly bool   `json:"myFoodsOnly"`
+	core.PageRequest
 }

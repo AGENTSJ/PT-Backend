@@ -3,6 +3,7 @@ package routinesandsessions
 import (
 	"net/http"
 
+	"pt/core"
 	"pt/core/auth"
 	"pt/core/httpx"
 	"pt/core/validate"
@@ -152,30 +153,30 @@ func (c *RoutinesAndSessionsController) DeleteRoutine(w http.ResponseWriter, r *
 // Sessions
 // ---------------------------------------------------------------------------
 
-// ListSessions: GET /sessions?from=2026-11-01&to=2026-11-30
+// ListSessions: GET /sessions?year=2026&month=11&day=5&desc=true&page=1&limit=30
+// Every parameter is optional; with no year it lists all sessions.
 func (c *RoutinesAndSessionsController) ListSessions(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	from, err := httpx.QueryDate(r, "from")
-	if err != nil {
+	req := ListSessionsRequest{Desc: true, PageRequest: core.NewPageRequest()}
+	if err := httpx.DecodeQuery(r, &req); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	to, err := httpx.QueryDate(r, "to")
-	if err != nil {
+	if err := validate.Struct(req); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 
-	sessions, err := c.routinesAndSessionsService.ListSessions(r.Context(), authUser.ID, from, to)
+	page, err := c.routinesAndSessionsService.ListSessions(r.Context(), authUser.ID, req)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	httpx.OK(w, http.StatusOK, "Sessions fetched", sessions)
+	httpx.OK(w, http.StatusOK, "Sessions fetched", page)
 }
 
 func (c *RoutinesAndSessionsController) GetSession(w http.ResponseWriter, r *http.Request) {

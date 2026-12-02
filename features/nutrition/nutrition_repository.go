@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"strings"
 	"time"
 
@@ -175,38 +174,40 @@ func (r *NutritionRepository) GetFoodByServingID(ctx context.Context, userID, se
 	return r.GetFoodByID(ctx, userID, foodID)
 }
 
-// ListFoods returns the active default foods and userID's active custom foods,
-// sorted by name. With a search term it returns only matching foods, best
-// first: names starting with the term, then names with a word starting with
-// it, then names containing it. Matching ignores case (the database collation
-// is case-insensitive). It returns at most limit foods; 0 means no limit.
-func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, search string, limit int) ([]*Food, error) {
-	// TOP needs a row count, so "no limit" is the largest one.
-	top := int64(math.MaxInt64)
-	if limit > 0 {
-		top = int64(limit)
+// CountFoods returns how many foods ListFoods matches for userID, search and
+// myFoodsOnly.
+func (r *NutritionRepository) CountFoods(ctx context.Context, userID int64, search string, myFoodsOnly bool) (int, error) {
+	var total int
+	err := db.Main.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM foods
+		 WHERE (user_id = @p1 OR (user_id IS NULL AND @p3 = 0)) AND active = 1
+		   AND name LIKE N'%' + @p2 + N'%' ESCAPE N'\'`,
+		userID, likeEscaper.Replace(search), myFoodsOnly).Scan(&total)
+	if err != nil {
+		return 0, apperror.FromDB(err, "Food")
 	}
+	return total, nil
+}
 
-	var rows *sql.Rows
-	var err error
-	if search == "" {
-		rows, err = db.Main.QueryContext(ctx,
-			`SELECT TOP (@p2) id, user_id, name, image_url, active FROM foods
-			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1
-			 ORDER BY name`,
-			userID, top)
-	} else {
-		rows, err = db.Main.QueryContext(ctx,
-			`SELECT TOP (@p3) id, user_id, name, image_url, active FROM foods
-			 WHERE (user_id = @p1 OR user_id IS NULL) AND active = 1 AND name LIKE N'%' + @p2 + N'%' ESCAPE N'\'
-			 ORDER BY CASE
-			              WHEN name LIKE @p2 + N'%' ESCAPE N'\' THEN 0
-			              WHEN N' ' + name LIKE N'% ' + @p2 + N'%' ESCAPE N'\' THEN 1
-			              ELSE 2
-			          END,
-			          name`,
-			userID, likeEscaper.Replace(search), top)
-	}
+// ListFoods returns userID's active custom foods, plus the active default
+// foods unless myFoodsOnly, whose name contains search ("" matches all),
+// skipping offset and returning at most limit. Best matches come first:
+// names starting with search, then names with a word starting with it, then
+// the rest; ties (and every food when search is "") are sorted by name.
+// Matching ignores case (the database collation is case-insensitive).
+func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, search string, myFoodsOnly bool, offset, limit int) ([]*Food, error) {
+	rows, err := db.Main.QueryContext(ctx,
+		`SELECT id, user_id, name, image_url, active FROM foods
+		 WHERE (user_id = @p1 OR (user_id IS NULL AND @p3 = 0)) AND active = 1
+		   AND name LIKE N'%' + @p2 + N'%' ESCAPE N'\'
+		 ORDER BY CASE
+		              WHEN name LIKE @p2 + N'%' ESCAPE N'\' THEN 0
+		              WHEN N' ' + name LIKE N'% ' + @p2 + N'%' ESCAPE N'\' THEN 1
+		              ELSE 2
+		          END,
+		          name, id
+		 OFFSET @p4 ROWS FETCH NEXT @p5 ROWS ONLY`,
+		userID, likeEscaper.Replace(search), myFoodsOnly, offset, limit)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
@@ -230,13 +231,32 @@ func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, searc
 	return foods, nil
 }
 
+// CountSuggestedFoods returns how many foods SuggestFoods matches.
+func (r *NutritionRepository) CountSuggestedFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time) (int, error) {
+	var total int
+	err := db.Main.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT s.food_id)
+		 FROM logged_foods lf
+		 JOIN meals m         ON m.id = lf.meal_id
+		 JOIN days d          ON d.id = m.day_id
+		 JOIN food_servings s ON s.id = lf.serving_id
+		 JOIN foods f         ON f.id = s.food_id
+		 WHERE d.user_id = @p1 AND m.meal_code = @p2
+		   AND d.date_time BETWEEN CAST(@p3 AS DATE) AND CAST(@p4 AS DATE) AND f.active = 1`,
+		userID, mealCode, from, to).Scan(&total)
+	if err != nil {
+		return 0, apperror.FromDB(err, "Food")
+	}
+	return total, nil
+}
+
 // SuggestFoods returns the active foods userID logged in mealCode meals
 // between from and to (inclusive), most recently eaten first, each with the
-// serving and quantity of its latest log in that range. It returns at most
-// limit foods.
-func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time, limit int) ([]*FoodSuggestion, error) {
+// serving and quantity of its latest log in that range. It skips offset
+// foods and returns at most limit.
+func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time, offset, limit int) ([]*FoodSuggestion, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT TOP (@p5) food_id, serving_id, servings_name, in_grams, quantity
+		`SELECT food_id, serving_id, servings_name, in_grams, quantity
 		 FROM (
 		     SELECT s.food_id, s.id AS serving_id, s.servings_name, s.in_grams, lf.quantity,
 		            d.date_time, lf.id AS logged_food_id,
@@ -250,8 +270,9 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 		       AND d.date_time BETWEEN CAST(@p3 AS DATE) AND CAST(@p4 AS DATE) AND f.active = 1
 		 ) latest
 		 WHERE rn = 1
-		 ORDER BY date_time DESC, logged_food_id DESC`,
-		userID, mealCode, from, to, limit)
+		 ORDER BY date_time DESC, logged_food_id DESC
+		 OFFSET @p5 ROWS FETCH NEXT @p6 ROWS ONLY`,
+		userID, mealCode, from, to, offset, limit)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
 	}
