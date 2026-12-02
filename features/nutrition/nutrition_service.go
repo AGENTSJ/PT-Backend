@@ -128,21 +128,30 @@ func (s *NutritionService) ListDays(ctx context.Context, userID int64, from, to 
 }
 
 // SuggestFoods returns the foods eaten in the same meal over the previous
-// suggestionDays days, most recent first. With no history it returns the
-// whole active catalog.
-func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date time.Time, mealCode MealCode) ([]*Food, error) {
+// suggestionDays days, most recent first, each with the serving and quantity
+// last logged. With no history it returns the whole active catalog, with no
+// last serving or quantity.
+func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date time.Time, mealCode MealCode) ([]*FoodSuggestion, error) {
 	if !slices.Contains(DayMealCodes, mealCode) {
 		return nil, apperror.BadRequest("Invalid mealCode")
 	}
 
-	foods, err := s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, date.AddDate(0, 0, -suggestionDays), date.AddDate(0, 0, -1))
+	suggestions, err := s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, date.AddDate(0, 0, -suggestionDays), date.AddDate(0, 0, -1))
 	if err != nil {
 		return nil, err
 	}
-	if len(foods) > 0 {
-		return foods, nil
+	if len(suggestions) > 0 {
+		return suggestions, nil
 	}
-	return s.nutritionRepo.ListFoods(ctx, userID, "")
+
+	foods, err := s.nutritionRepo.ListFoods(ctx, userID, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range foods {
+		suggestions = append(suggestions, &FoodSuggestion{Food: *f})
+	}
+	return suggestions, nil
 }
 
 // AddLoggedFood logs req.Quantity servings of req.ServingID in the mealCode

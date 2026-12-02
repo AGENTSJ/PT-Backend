@@ -224,19 +224,25 @@ func (r *NutritionRepository) ListFoods(ctx context.Context, userID int64, searc
 }
 
 // SuggestFoods returns the active foods userID logged in mealCode meals
-// between from and to (inclusive), most recently eaten first.
-func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time) ([]*Food, error) {
+// between from and to (inclusive), most recently eaten first, each with the
+// serving and quantity of its latest log in that range.
+func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, mealCode MealCode, from, to time.Time) ([]*FoodSuggestion, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT s.food_id
-		 FROM logged_foods lf
-		 JOIN meals m         ON m.id = lf.meal_id
-		 JOIN days d          ON d.id = m.day_id
-		 JOIN food_servings s ON s.id = lf.serving_id
-		 JOIN foods f         ON f.id = s.food_id
-		 WHERE d.user_id = @p1 AND m.meal_code = @p2
-		   AND d.date_time BETWEEN CAST(@p3 AS DATE) AND CAST(@p4 AS DATE) AND f.active = 1
-		 GROUP BY s.food_id
-		 ORDER BY MAX(d.date_time) DESC, MAX(lf.id) DESC`,
+		`SELECT food_id, serving_id, servings_name, in_grams, quantity
+		 FROM (
+		     SELECT s.food_id, s.id AS serving_id, s.servings_name, s.in_grams, lf.quantity,
+		            d.date_time, lf.id AS logged_food_id,
+		            ROW_NUMBER() OVER (PARTITION BY s.food_id ORDER BY d.date_time DESC, lf.id DESC) AS rn
+		     FROM logged_foods lf
+		     JOIN meals m         ON m.id = lf.meal_id
+		     JOIN days d          ON d.id = m.day_id
+		     JOIN food_servings s ON s.id = lf.serving_id
+		     JOIN foods f         ON f.id = s.food_id
+		     WHERE d.user_id = @p1 AND m.meal_code = @p2
+		       AND d.date_time BETWEEN CAST(@p3 AS DATE) AND CAST(@p4 AS DATE) AND f.active = 1
+		 ) latest
+		 WHERE rn = 1
+		 ORDER BY date_time DESC, logged_food_id DESC`,
 		userID, mealCode, from, to)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Food")
@@ -244,12 +250,16 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 	defer rows.Close()
 
 	ids := []int64{}
+	suggestions := []*FoodSuggestion{}
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var foodID int64
+		var quantity float64
+		serving := &FoodServing{}
+		if err := rows.Scan(&foodID, &serving.ID, &serving.ServingsName, &serving.InGrams, &quantity); err != nil {
 			return nil, apperror.FromDB(err, "Food")
 		}
-		ids = append(ids, id)
+		ids = append(ids, foodID)
+		suggestions = append(suggestions, &FoodSuggestion{LastServing: serving, LastQuantity: &quantity})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, apperror.FromDB(err, "Food")
@@ -259,11 +269,10 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 	if err != nil {
 		return nil, err
 	}
-	foods := make([]*Food, 0, len(ids))
-	for _, id := range ids {
-		foods = append(foods, byID[id])
+	for i, id := range ids {
+		suggestions[i].Food = *byID[id]
 	}
-	return foods, nil
+	return suggestions, nil
 }
 
 // DeactivateFood soft-deletes userID's custom food: it leaves the catalog but
