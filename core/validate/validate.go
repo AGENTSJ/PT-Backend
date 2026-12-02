@@ -27,6 +27,10 @@ import (
 // be reused rather than created per request.
 var v = newValidator()
 
+// embeddedName stands in for an embedded struct (one without a json name) in
+// field paths, so Struct can drop it.
+const embeddedName = "<embedded>"
+
 func newValidator() *validator.Validate {
 	v := validator.New(validator.WithRequiredStructEnabled())
 
@@ -35,6 +39,9 @@ func newValidator() *validator.Validate {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if name == "-" {
 			return ""
+		}
+		if name == "" && f.Anonymous {
+			return embeddedName // dropped from paths in Struct
 		}
 		return name
 	})
@@ -63,6 +70,10 @@ func Struct(s any) error {
 	for _, fe := range fieldErrs {
 		// Namespace is "CreateFoodRequest.servings[0].quantity"; drop the type name.
 		_, path, _ := strings.Cut(fe.Namespace(), ".")
+		// Fields of an embedded struct (e.g. core.PageRequest) are reported as
+		// the outer struct's own, as encoding/json treats them: "limit", not
+		// "PageRequest.limit".
+		path = strings.ReplaceAll(path, embeddedName+".", "")
 		fields[path] = message(fe)
 	}
 	return apperror.Validation(fields)
@@ -74,6 +85,9 @@ func message(fe validator.FieldError) string {
 	switch fe.Tag() {
 	case "required", "notblank":
 		return "is required"
+	case "required_with":
+		// Param is the other field's Go name ("Month"); show it like its json name.
+		return "is required when " + strings.ToLower(fe.Param()[:1]) + fe.Param()[1:] + " is set"
 	case "gt":
 		return "must be greater than " + fe.Param()
 	case "gte":

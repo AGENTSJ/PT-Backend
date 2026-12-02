@@ -2,18 +2,15 @@ package routinesandsessions
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
+	"pt/core"
 	"pt/core/apperror"
 	. "pt/features/routines_and_sessions/models"
 	"pt/features/workouts"
 	workoutsmodels "pt/features/workouts/models"
 )
-
-// maxSessionRange is the widest from..to range ListSessions accepts, in days.
-const maxSessionRange = 366
 
 // RoutinesAndSessionsService holds the business logic for a user's custom
 // routines and session history.
@@ -137,7 +134,7 @@ func (s *RoutinesAndSessionsService) loadRoutineWorkouts(ctx context.Context, us
 // gets an unsaved empty session (ID 0); it is stored when a workout is first
 // added to it.
 func (s *RoutinesAndSessionsService) GetSession(ctx context.Context, userID int64, date time.Time) (*Session, error) {
-	sessions, err := s.routinesAndSessionsRepo.ListSessions(ctx, userID, date, date)
+	sessions, err := s.routinesAndSessionsRepo.ListSessions(ctx, userID, date, date, 0, 1, true)
 	if err != nil {
 		return nil, err
 	}
@@ -150,23 +147,51 @@ func (s *RoutinesAndSessionsService) GetSession(ctx context.Context, userID int6
 	return sessions[0], nil
 }
 
-// ListSessions returns the stored sessions from from to to (inclusive),
-// newest first.
-func (s *RoutinesAndSessionsService) ListSessions(ctx context.Context, userID int64, from, to time.Time) ([]*Session, error) {
-	if to.Before(from) {
-		return nil, apperror.BadRequest("to must not be before from")
-	}
-	if to.Sub(from) >= maxSessionRange*24*time.Hour {
-		return nil, apperror.BadRequest(fmt.Sprintf("Date range must be at most %d days", maxSessionRange))
-	}
-	sessions, err := s.routinesAndSessionsRepo.ListSessions(ctx, userID, from, to)
+// ListSessions returns one page of the user's stored sessions matching req's
+// year/month/day, sorted by date: newest first unless req.Desc is false.
+func (s *RoutinesAndSessionsService) ListSessions(ctx context.Context, userID int64, req ListSessionsRequest) (*core.PaginatedResponse[*Session], error) {
+	from, to, err := sessionDateRange(req)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.loadSessionWorkouts(ctx, userID, sessions); err != nil {
+	total, err := s.routinesAndSessionsRepo.CountSessions(ctx, userID, from, to)
+	if err != nil {
 		return nil, err
 	}
-	return sessions, nil
+
+	sessions := []*Session{}
+	if req.Offset() < total {
+		sessions, err = s.routinesAndSessionsRepo.ListSessions(ctx, userID, from, to, req.Offset(), req.Limit, req.Desc)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.loadSessionWorkouts(ctx, userID, sessions); err != nil {
+			return nil, err
+		}
+	}
+	return core.NewPaginatedResponse(sessions, req.PageRequest, total), nil
+}
+
+// sessionDateRange returns the first and last date (inclusive) that f's
+// year/month/day cover. With no year that is every date a DATE column can
+// hold.
+func sessionDateRange(f ListSessionsRequest) (time.Time, time.Time, error) {
+	if f.Year == nil {
+		return time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), nil
+	}
+	if f.Month == nil {
+		from := time.Date(*f.Year, time.January, 1, 0, 0, 0, 0, time.UTC)
+		return from, from.AddDate(1, 0, -1), nil
+	}
+	if f.Day == nil {
+		from := time.Date(*f.Year, time.Month(*f.Month), 1, 0, 0, 0, 0, time.UTC)
+		return from, from.AddDate(0, 1, -1), nil
+	}
+	date := time.Date(*f.Year, time.Month(*f.Month), *f.Day, 0, 0, 0, 0, time.UTC)
+	if date.Month() != time.Month(*f.Month) { // e.g. Feb 30 rolled into March
+		return time.Time{}, time.Time{}, apperror.Validation(map[string]string{"day": "is not a day of that month"})
+	}
+	return date, date, nil
 }
 
 // AddSessionWorkouts appends workouts to the session on date, e.g. the ones

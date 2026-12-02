@@ -113,6 +113,13 @@ has no user yet is `403 USER_NOT_REGISTERED`: the client then shows profile
 completion and calls `POST /user/me`. Dates are `yyyy-MM-dd`. `{mealCode}` is
 one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 
+Paginated endpoints (marked *paged* below) take `?page=` (from 1, default 1)
+and `?limit=` (1 to 1000, default 30). Their `data` is
+`{"items": [...], "meta": {"page", "limit", "totalPages", "totalRecords"}}`.
+In code: the endpoint's request struct embeds `core.PageRequest`, the
+controller fills it with `httpx.DecodeQuery` and checks it with
+`validate.Struct`, and the service returns `core.NewPaginatedResponse(...)`.
+
 | Method | Path                                                       | Description                                                            |
 | ------ | ---------------------------------------------------------- | ---------------------------------------------------------------------- |
 | GET    | `/health`                                                  | Liveness plus a database ping                                          |
@@ -120,12 +127,12 @@ one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 | GET    | `/user/me`                                                 | The signed-in user (authenticated)                                     |
 | PUT    | `/user/me`                                                 | Update the signed-in user's `{name, gender, dateOfBirth}` (authenticated) |
 | POST   | `/nutrition/foods`                                         | Add a food (servings, macros and micros per 100 g) to the catalog      |
-| GET    | `/nutrition/foods?search=`                                 | List active foods, or search them by name                              |
+| GET    | `/nutrition/foods?search=`                                 | Active foods by name, or searched by name, best match first; `myFoodsOnly=true` (optional) lists only the user's own foods; *paged* |
 | GET    | `/nutrition/foods/{id}`                                    | Get a food                                                             |
 | DELETE | `/nutrition/foods/{id}`                                    | Remove a food from the catalog (soft delete; logged days keep it)      |
 | GET    | `/nutrition/days?from=&to=`                                | Stored days in a range (max 366 days), with meals and logged foods     |
 | GET    | `/nutrition/days/{date}`                                   | One day; an unsaved empty day (`id` 0) if nothing is logged yet        |
-| GET    | `/nutrition/days/{date}/meals/{mealCode}/suggestions`      | Foods eaten in this meal over the previous 5 days, else the catalog    |
+| GET    | `/nutrition/days/{date}/meals/{mealCode}/suggestions`      | Foods eaten in this meal over the previous 5 days (with last serving and quantity), else the catalog; *paged* |
 | POST   | `/nutrition/days/{date}/meals/{mealCode}/logged-foods`     | Log `{servingId, quantity}`; creates the day on first log              |
 | PUT    | `/nutrition/logged-foods/{id}`                             | Change a logged food's serving and quantity                            |
 | DELETE | `/nutrition/logged-foods/{id}`                             | Remove a logged food                                                   |
@@ -166,7 +173,7 @@ one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 | GET    | `/routines/{id}`                                           | One routine                                                            |
 | PUT    | `/routines/{id}`                                           | Replace `{name, description, workoutIds}` (ordered; `[]` empties it)   |
 | DELETE | `/routines/{id}`                                           | Remove a routine (its workouts stay)                                   |
-| GET    | `/sessions?from=&to=`                                      | Stored sessions in a range (max 366 days), newest first                |
+| GET    | `/sessions?year=&month=&day=&desc=`                        | Stored sessions, all or of a year / month / date (month needs year, day needs month), by date, newest first unless `desc=false`; *paged* |
 | GET    | `/sessions/{date}`                                         | One date's session; unsaved empty session (`id` 0) if none yet         |
 | POST   | `/sessions/{date}/workouts`                                | Append `{workoutIds}` (picked, or a routine's); creates the session    |
 | DELETE | `/sessions/{date}/workouts/{workoutId}`                    | Take a workout out of the session                                      |

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"pt/core"
 	"pt/core/apperror"
 	. "pt/features/nutrition/models"
 )
@@ -81,9 +82,24 @@ func (s *NutritionService) GetFood(ctx context.Context, userID, id int64) (*Food
 	return s.nutritionRepo.GetFoodByID(ctx, userID, id)
 }
 
-// ListFoods returns the active catalog, or only the foods matching search.
-func (s *NutritionService) ListFoods(ctx context.Context, userID int64, search string) ([]*Food, error) {
-	return s.nutritionRepo.ListFoods(ctx, userID, strings.TrimSpace(search))
+// ListFoods returns one page of the active catalog, or of the foods whose
+// name contains req.Search, best matches first. With req.MyFoodsOnly only
+// the user's own foods are included.
+func (s *NutritionService) ListFoods(ctx context.Context, userID int64, req ListFoodsRequest) (*core.PaginatedResponse[*Food], error) {
+	search := strings.TrimSpace(req.Search)
+	total, err := s.nutritionRepo.CountFoods(ctx, userID, search, req.MyFoodsOnly)
+	if err != nil {
+		return nil, err
+	}
+
+	foods := []*Food{}
+	if req.Offset() < total {
+		foods, err = s.nutritionRepo.ListFoods(ctx, userID, search, req.MyFoodsOnly, req.Offset(), req.Limit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return core.NewPaginatedResponse(foods, req.PageRequest, total), nil
 }
 
 // DeleteFood removes a custom food from the catalog. Days it was logged on
@@ -127,22 +143,46 @@ func (s *NutritionService) ListDays(ctx context.Context, userID int64, from, to 
 	return days, nil
 }
 
-// SuggestFoods returns the foods eaten in the same meal over the previous
-// suggestionDays days, most recent first. With no history it returns the
-// whole active catalog.
-func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date time.Time, mealCode MealCode) ([]*Food, error) {
+// SuggestFoods returns one page of the foods eaten in the same meal over the
+// previous suggestionDays days, most recent first, each with the serving and
+// quantity last logged. With no such history it pages through the active
+// catalog instead, with no last serving or quantity.
+func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date time.Time, mealCode MealCode, page core.PageRequest) (*core.PaginatedResponse[*FoodSuggestion], error) {
 	if !slices.Contains(DayMealCodes, mealCode) {
 		return nil, apperror.BadRequest("Invalid mealCode")
 	}
+	from := date.AddDate(0, 0, -suggestionDays)
+	to := date.AddDate(0, 0, -1)
 
-	foods, err := s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, date.AddDate(0, 0, -suggestionDays), date.AddDate(0, 0, -1))
+	total, err := s.nutritionRepo.CountSuggestedFoods(ctx, userID, mealCode, from, to)
 	if err != nil {
 		return nil, err
 	}
-	if len(foods) > 0 {
-		return foods, nil
+	suggestions := []*FoodSuggestion{}
+	if total > 0 {
+		if page.Offset() < total {
+			suggestions, err = s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, from, to, page.Offset(), page.Limit)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return core.NewPaginatedResponse(suggestions, page, total), nil
 	}
-	return s.nutritionRepo.ListFoods(ctx, userID, "")
+
+	total, err = s.nutritionRepo.CountFoods(ctx, userID, "", false)
+	if err != nil {
+		return nil, err
+	}
+	if page.Offset() < total {
+		foods, err := s.nutritionRepo.ListFoods(ctx, userID, "", false, page.Offset(), page.Limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range foods {
+			suggestions = append(suggestions, &FoodSuggestion{Food: *f})
+		}
+	}
+	return core.NewPaginatedResponse(suggestions, page, total), nil
 }
 
 // AddLoggedFood logs req.Quantity servings of req.ServingID in the mealCode

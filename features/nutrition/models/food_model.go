@@ -30,3 +30,12 @@ type LoggedFood struct {
 	Serving  FoodServing `json:"serving"`
 	Food     Food        `json:"food"`
 }
+
+// FoodSuggestion is a food suggested for a meal. LastServing and LastQuantity
+// are what the user logged the last time they ate it in that meal; both are
+// nil when the suggestion comes from the catalog instead of their history.
+type FoodSuggestion struct {
+	Food         Food         `json:"food"`
+	LastServing  *FoodServing `json:"lastServing"`
+	LastQuantity *float64     `json:"lastQuantity"`
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -99,4 +100,75 @@ func parseDate(name, value string) (time.Time, error) {
 		return time.Time{}, apperror.BadRequest("Invalid " + name + ", expected yyyy-MM-dd")
 	}
 	return t, nil
+}
+
+// DecodeQuery fills the struct v points to from the URL query, matching
+// parameters to fields by json name the way Decode does for bodies; fields of
+// embedded structs (e.g. core.PageRequest) count as the outer struct's own.
+// Missing or empty parameters leave a field as it is, so set defaults before
+// calling. Fields may be string, int, bool or pointers to those. Values that
+// don't parse come back as a validation error; check the rest with
+// validate.Struct afterwards.
+//
+//	req := ListFoodsRequest{PageRequest: core.NewPageRequest()}
+//	if err := httpx.DecodeQuery(r, &req); err != nil { ... }
+//	if err := validate.Struct(req); err != nil { ... }
+func DecodeQuery(r *http.Request, v any) error {
+	fields := map[string]string{}
+	decodeQueryFields(r.URL.Query(), reflect.ValueOf(v).Elem(), fields)
+	if len(fields) > 0 {
+		return apperror.Validation(fields)
+	}
+	return nil
+}
+
+func decodeQueryFields(query url.Values, structValue reflect.Value, errs map[string]string) {
+	structType := structValue.Type()
+	for i := 0; i < structType.NumField(); i++ {
+		field := structType.Field(i)
+		value := structValue.Field(i)
+		if field.Anonymous && field.Type.Kind() == reflect.Struct {
+			decodeQueryFields(query, value, errs)
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.IsExported() || name == "" || name == "-" {
+			continue
+		}
+		raw := query.Get(name)
+		if raw == "" {
+			continue
+		}
+
+		// A pointer field gets a new value to point at.
+		target := value
+		if field.Type.Kind() == reflect.Pointer {
+			target = reflect.New(field.Type.Elem()).Elem()
+		}
+		switch target.Kind() {
+		case reflect.String:
+			target.SetString(raw)
+		case reflect.Int:
+			// 32 bits is plenty for query numbers and keeps sums like
+			// (page-1)*limit from overflowing.
+			n, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil {
+				errs[name] = "must be a whole number"
+				continue
+			}
+			target.SetInt(n)
+		case reflect.Bool:
+			b, err := strconv.ParseBool(raw)
+			if err != nil {
+				errs[name] = "must be true or false"
+				continue
+			}
+			target.SetBool(b)
+		default:
+			panic("httpx.DecodeQuery: unsupported field type " + field.Type.String()) // a programming bug
+		}
+		if field.Type.Kind() == reflect.Pointer {
+			value.Set(target.Addr())
+		}
+	}
 }

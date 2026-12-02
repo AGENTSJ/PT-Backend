@@ -132,6 +132,17 @@ existing repositories:
       return
   }
   ```
+- Query parameters work the same way: put them in a request struct with
+  json names and `validate` tags, set defaults, fill it with
+  `httpx.DecodeQuery`, then `validate.Struct`. Don't parse and check query
+  values by hand in the controller.
+  ```go
+  req := ListFoodsRequest{PageRequest: core.NewPageRequest()}
+  if err := httpx.DecodeQuery(r, &req); err != nil { httpx.Fail(w, err); return }
+  if err := validate.Struct(req); err != nil { httpx.Fail(w, err); return }
+  ```
+- Paginated lists embed `core.PageRequest` (page, limit ≤ 1000) in their
+  request struct and return `core.NewPaginatedResponse(items, req.PageRequest, total)`.
 - Use `notblank` (not `required`) for strings, so whitespace-only fails.
   Validation doesn't modify values; trim in the service when building the
   domain value.

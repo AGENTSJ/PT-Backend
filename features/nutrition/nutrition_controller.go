@@ -3,6 +3,7 @@ package nutrition
 import (
 	"net/http"
 
+	"pt/core"
 	"pt/core/auth"
 	"pt/core/httpx"
 	"pt/core/validate"
@@ -40,19 +41,29 @@ func (c *NutritionController) CreateFood(w http.ResponseWriter, r *http.Request)
 	httpx.OK(w, http.StatusCreated, "Food created", food)
 }
 
-// ListFoods: GET /foods?search=chick
+// ListFoods: GET /foods?search=chick&myFoodsOnly=true&page=1&limit=30
 func (c *NutritionController) ListFoods(w http.ResponseWriter, r *http.Request) {
 	authUser, err := auth.UserFromRequest(r)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	foods, err := c.nutritionService.ListFoods(r.Context(), authUser.ID, r.URL.Query().Get("search"))
+	req := ListFoodsRequest{PageRequest: core.NewPageRequest()}
+	if err := httpx.DecodeQuery(r, &req); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if err := validate.Struct(req); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
+	page, err := c.nutritionService.ListFoods(r.Context(), authUser.ID, req)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	httpx.OK(w, http.StatusOK, "Foods fetched", foods)
+	httpx.OK(w, http.StatusOK, "Foods fetched", page)
 }
 
 func (c *NutritionController) GetFood(w http.ResponseWriter, r *http.Request) {
@@ -151,13 +162,22 @@ func (c *NutritionController) SuggestFoods(w http.ResponseWriter, r *http.Reques
 		httpx.Fail(w, err)
 		return
 	}
+	pageReq := core.NewPageRequest()
+	if err := httpx.DecodeQuery(r, &pageReq); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if err := validate.Struct(pageReq); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
 
-	foods, err := c.nutritionService.SuggestFoods(r.Context(), authUser.ID, date, MealCode(r.PathValue("mealCode")))
+	page, err := c.nutritionService.SuggestFoods(r.Context(), authUser.ID, date, MealCode(r.PathValue("mealCode")), pageReq)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
-	httpx.OK(w, http.StatusOK, "Suggestions fetched", foods)
+	httpx.OK(w, http.StatusOK, "Suggestions fetched", page)
 }
 
 func (c *NutritionController) AddLoggedFood(w http.ResponseWriter, r *http.Request) {

@@ -222,14 +222,34 @@ func (r *RoutinesAndSessionsRepository) DeleteRoutine(ctx context.Context, userI
 // Sessions
 // ---------------------------------------------------------------------------
 
+// CountSessions returns how many stored sessions userID has between from and
+// to (inclusive).
+func (r *RoutinesAndSessionsRepository) CountSessions(ctx context.Context, userID int64, from, to time.Time) (int, error) {
+	var total int
+	err := db.Main.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM session_history
+		 WHERE user_id = @p1 AND date_key BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)`,
+		userID, from, to).Scan(&total)
+	if err != nil {
+		return 0, apperror.FromDB(err, "Session")
+	}
+	return total, nil
+}
+
 // ListSessions returns userID's stored sessions between from and to
-// (inclusive), newest first, each with its WorkoutIDs in the order added.
-func (r *RoutinesAndSessionsRepository) ListSessions(ctx context.Context, userID int64, from, to time.Time) ([]*Session, error) {
+// (inclusive), sorted by date (newest first when desc), skipping offset and
+// returning at most limit. Each has its WorkoutIDs in the order added.
+func (r *RoutinesAndSessionsRepository) ListSessions(ctx context.Context, userID int64, from, to time.Time, offset, limit int, desc bool) ([]*Session, error) {
+	order := "ASC"
+	if desc {
+		order = "DESC"
+	}
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT id, user_id, date_key FROM session_history
 		 WHERE user_id = @p1 AND date_key BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
-		 ORDER BY date_key DESC`,
-		userID, from, to)
+		 ORDER BY date_key `+order+`
+		 OFFSET @p4 ROWS FETCH NEXT @p5 ROWS ONLY`,
+		userID, from, to, offset, limit)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Session")
 	}
