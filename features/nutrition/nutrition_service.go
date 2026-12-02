@@ -14,6 +14,8 @@ import (
 const (
 	// suggestionDays is how many previous days SuggestFoods looks at.
 	suggestionDays = 5
+	// maxFoodResults is the most foods a search or SuggestFoods returns.
+	maxFoodResults = 30
 	// maxDayRange is the most days ListDays returns in one call.
 	maxDayRange = 366
 )
@@ -81,9 +83,14 @@ func (s *NutritionService) GetFood(ctx context.Context, userID, id int64) (*Food
 	return s.nutritionRepo.GetFoodByID(ctx, userID, id)
 }
 
-// ListFoods returns the active catalog, or only the foods matching search.
+// ListFoods returns the whole active catalog, or at most maxFoodResults
+// foods matching search.
 func (s *NutritionService) ListFoods(ctx context.Context, userID int64, search string) ([]*Food, error) {
-	return s.nutritionRepo.ListFoods(ctx, userID, strings.TrimSpace(search))
+	search = strings.TrimSpace(search)
+	if search == "" {
+		return s.nutritionRepo.ListFoods(ctx, userID, "", 0)
+	}
+	return s.nutritionRepo.ListFoods(ctx, userID, search, maxFoodResults)
 }
 
 // DeleteFood removes a custom food from the catalog. Days it was logged on
@@ -129,14 +136,14 @@ func (s *NutritionService) ListDays(ctx context.Context, userID int64, from, to 
 
 // SuggestFoods returns the foods eaten in the same meal over the previous
 // suggestionDays days, most recent first, each with the serving and quantity
-// last logged. With no history it returns the whole active catalog, with no
-// last serving or quantity.
+// last logged. With no history it returns the active catalog, with no last
+// serving or quantity. Either way it returns at most maxFoodResults foods.
 func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date time.Time, mealCode MealCode) ([]*FoodSuggestion, error) {
 	if !slices.Contains(DayMealCodes, mealCode) {
 		return nil, apperror.BadRequest("Invalid mealCode")
 	}
 
-	suggestions, err := s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, date.AddDate(0, 0, -suggestionDays), date.AddDate(0, 0, -1))
+	suggestions, err := s.nutritionRepo.SuggestFoods(ctx, userID, mealCode, date.AddDate(0, 0, -suggestionDays), date.AddDate(0, 0, -1), maxFoodResults)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +151,7 @@ func (s *NutritionService) SuggestFoods(ctx context.Context, userID int64, date 
 		return suggestions, nil
 	}
 
-	foods, err := s.nutritionRepo.ListFoods(ctx, userID, "")
+	foods, err := s.nutritionRepo.ListFoods(ctx, userID, "", maxFoodResults)
 	if err != nil {
 		return nil, err
 	}

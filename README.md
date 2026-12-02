@@ -120,12 +120,12 @@ one of `BreakFast`, `MorningSnacks`, `Lunch`, `EveningSnacks`, `Dinner`.
 | GET    | `/user/me`                                                 | The signed-in user (authenticated)                                     |
 | PUT    | `/user/me`                                                 | Update the signed-in user's `{name, gender, dateOfBirth}` (authenticated) |
 | POST   | `/nutrition/foods`                                         | Add a food (servings, macros and micros per 100 g) to the catalog      |
-| GET    | `/nutrition/foods?search=`                                 | List active foods, or search them by name                              |
+| GET    | `/nutrition/foods?search=`                                 | List all active foods, or search them by name (max 30 results)         |
 | GET    | `/nutrition/foods/{id}`                                    | Get a food                                                             |
 | DELETE | `/nutrition/foods/{id}`                                    | Remove a food from the catalog (soft delete; logged days keep it)      |
 | GET    | `/nutrition/days?from=&to=`                                | Stored days in a range (max 366 days), with meals and logged foods     |
 | GET    | `/nutrition/days/{date}`                                   | One day; an unsaved empty day (`id` 0) if nothing is logged yet        |
-| GET    | `/nutrition/days/{date}/meals/{mealCode}/suggestions`      | Foods eaten in this meal over the previous 5 days (with last serving and quantity), else the catalog |
+| GET    | `/nutrition/days/{date}/meals/{mealCode}/suggestions`      | Foods eaten in this meal over the previous 5 days (with last serving and quantity), else the catalog; max 30 |
 | POST   | `/nutrition/days/{date}/meals/{mealCode}/logged-foods`     | Log `{servingId, quantity}`; creates the day on first log              |
 | PUT    | `/nutrition/logged-foods/{id}`                             | Change a logged food's serving and quantity                            |
 | DELETE | `/nutrition/logged-foods/{id}`                             | Remove a logged food                                                   |
