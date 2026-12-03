@@ -26,7 +26,7 @@ environment take priority over `.env`, so production can set them directly.
 | `APP_ENV`      | no       | `development` | `production` switches logs to JSON                     |
 | `LOG_LEVEL`    | no       | `debug`       | `debug`, `info`, `success`, `warn`, `error`            |
 | `AUTH0_DOMAIN` | yes      |               | Auth0 tenant, e.g. `dev-xxxx.us.auth0.com`             |
-| `AUTH0_AUDIENCE` | yes    |               | The Auth0 API identifier, e.g. `https://api.performancetracker.app` |
+| `AUTH0_AUDIENCE` | yes    |               | The Auth0 API identifier, e.g. `https://your-api-identifier` |
 
 ### Auth
 
