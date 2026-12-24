@@ -95,6 +95,12 @@ func (r *DatasyncRepository) SaveRecords(ctx context.Context, userID int64, recs
 	if ids.Journeys, err = saveJourneys(ctx, tx, userID, recs.Journeys); err != nil {
 		return nil, err
 	}
+	if ids.Advices, err = saveAdvices(ctx, tx, userID, recs.Advices); err != nil {
+		return nil, err
+	}
+	if err := saveActivities(ctx, tx, userID, recs.Activities); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, apperror.FromDB(err, "Sync")

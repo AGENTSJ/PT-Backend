@@ -25,6 +25,8 @@ type SyncRecords struct {
 	Goals           []*GoalRecord           `json:"goals"           validate:"max=5000,dive"`
 	Profiles        []*ProfileRecord        `json:"profiles"        validate:"max=5000,dive"`
 	Journeys        []*JourneyRecord        `json:"journeys"        validate:"max=5000,dive"`
+	Advices         []*AdviceRecord         `json:"advices"         validate:"max=5000,dive"`
+	Activities      []*ActivityRecord       `json:"activities"      validate:"max=5000,unique=Date,dive"`
 	// ActiveGoal and ActiveProfile point at the user's current goal and
 	// physical profile; nil when unchanged (or, down, when there is none).
 	ActiveGoal    *EntityRef  `json:"activeGoal"`
@@ -56,6 +58,7 @@ type SyncUpIDs struct {
 	Goals    []SyncedID `json:"goals"`
 	Profiles []SyncedID `json:"profiles"`
 	Journeys []SyncedID `json:"journeys"`
+	Advices  []SyncedID `json:"advices"`
 }
 
 // SyncedID pairs a record's client ID with its server ID.
@@ -283,4 +286,29 @@ type JourneyRecord struct {
 	StoppingReason *string   `json:"stoppingReason" validate:"omitempty,max=500"`
 	JourneyState   string    `json:"journeyState"   validate:"oneof=OnGoing Failed Succeeded"`
 	Active         bool      `json:"active"`
+}
+
+// ---------------------------------------------------------------------------
+// Advices and daily activity
+// ---------------------------------------------------------------------------
+
+// AdviceRecord is a piece of coaching advice for the user and whether it
+// worked. CreatedAt is when the device made it.
+type AdviceRecord struct {
+	ClientID    *string   `json:"clientId"    validate:"required,uuid"`
+	ID          int64     `json:"id"          validate:"gte=0"`
+	Title       string    `json:"title"       validate:"notblank,max=200"`
+	Description string    `json:"description" validate:"notblank,max=5000"`
+	Conditions  string    `json:"conditions"  validate:"notblank,max=5000"`
+	Category    string    `json:"category"    validate:"oneof=NUTRITION HYDRATION TRAINING RECOVERY_SLEEP WEIGHT_MANAGEMENT HEALTH_WELLNESS ACTIVITY MENTAL_WELLNESS HABITS SUPPLEMENTS PERFORMANCE"`
+	Status      string    `json:"status"      validate:"oneof=onGoing worked notWorked"`
+	Active      bool      `json:"active"`
+	CreatedAt   time.Time `json:"createdAt"   validate:"required"`
+}
+
+// ActivityRecord is the user's step total on one date (yyyy-MM-dd, the
+// client's local date). Uploading it overwrites that date.
+type ActivityRecord struct {
+	Date  string `json:"date"  validate:"datetime=2006-01-02"`
+	Steps int64  `json:"steps" validate:"gte=0,lte=200000"`
 }
