@@ -22,6 +22,14 @@ type SyncRecords struct {
 	Routines        []*RoutineRecord        `json:"routines"        validate:"max=5000,dive"`
 	Days            []*DayRecord            `json:"days"            validate:"max=5000,unique=Date,dive"`
 	Sessions        []*SessionRecord        `json:"sessions"        validate:"max=5000,unique=Date,dive"`
+	Goals           []*GoalRecord           `json:"goals"           validate:"max=5000,dive"`
+	Profiles        []*ProfileRecord        `json:"profiles"        validate:"max=5000,dive"`
+	Journeys        []*JourneyRecord        `json:"journeys"        validate:"max=5000,dive"`
+	// ActiveGoal and ActiveProfile point at the user's current goal and
+	// physical profile; nil when unchanged (or, down, when there is none).
+	ActiveGoal    *EntityRef  `json:"activeGoal"`
+	ActiveProfile *EntityRef  `json:"activeProfile"`
+	User          *UserRecord `json:"user"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -45,6 +53,9 @@ type SyncUpIDs struct {
 	Workouts []SyncedID `json:"workouts"`
 	Sets     []SyncedID `json:"sets"`
 	Routines []SyncedID `json:"routines"`
+	Goals    []SyncedID `json:"goals"`
+	Profiles []SyncedID `json:"profiles"`
+	Journeys []SyncedID `json:"journeys"`
 }
 
 // SyncedID pairs a record's client ID with its server ID.
@@ -223,4 +234,53 @@ type SessionRecord struct {
 	ID       int64       `json:"id"`
 	Date     string      `json:"date"     validate:"datetime=2006-01-02"`
 	Workouts []EntityRef `json:"workouts" validate:"max=100,dive"`
+}
+
+// ---------------------------------------------------------------------------
+// User, goals, physical profiles and journeys
+// ---------------------------------------------------------------------------
+
+// UserRecord is the user's own details. Email is only sent down: it comes
+// from the login. Sent when changed.
+type UserRecord struct {
+	Name        string  `json:"name"        validate:"notblank,max=100"`
+	Email       string  `json:"email"`
+	Gender      string  `json:"gender"      validate:"oneof=male female other"`
+	DateOfBirth *string `json:"dateOfBirth" validate:"omitempty,datetime=2006-01-02"`
+}
+
+// GoalRecord is one goal in the user's goal history. Goals never change once
+// made, so only new ones are saved; CreatedAt is when the device made it.
+type GoalRecord struct {
+	ClientID          *string   `json:"clientId"          validate:"required,uuid"`
+	ID                int64     `json:"id"                validate:"gte=0"`
+	CalorieChangeGoal float64   `json:"calorieChangeGoal" validate:"gte=0,lte=2000"`
+	StepGoal          int64     `json:"stepGoal"          validate:"gte=0,lte=100000"`
+	TargetWeight      float64   `json:"targetWeight"      validate:"gt=0,lte=700"`
+	CreatedAt         time.Time `json:"createdAt"         validate:"required"`
+}
+
+// ProfileRecord is one entry in the user's body measurement history
+// (height in cm, weight in kg). Like goals, only new ones are saved.
+type ProfileRecord struct {
+	ClientID      *string   `json:"clientId"      validate:"required,uuid"`
+	ID            int64     `json:"id"            validate:"gte=0"`
+	Height        float64   `json:"height"        validate:"gt=0,lte=300"`
+	Weight        float64   `json:"weight"        validate:"gt=0,lte=700"`
+	ActivityLevel string    `json:"activityLevel" validate:"oneof=sedentary lightlyActive moderatelyActive veryActive extraActive"`
+	CreatedAt     time.Time `json:"createdAt"     validate:"required"`
+}
+
+// JourneyRecord is one of the user's journeys towards a goal. An ongoing
+// journey has no TillDate; an ended one has one. The user's ongoing, active
+// journey is their active journey. Dates are yyyy-MM-dd.
+type JourneyRecord struct {
+	ClientID       *string   `json:"clientId"       validate:"required,uuid"`
+	ID             int64     `json:"id"             validate:"gte=0"`
+	Goal           EntityRef `json:"goal"`
+	StartDate      string    `json:"startDate"      validate:"datetime=2006-01-02"`
+	TillDate       *string   `json:"tillDate"       validate:"omitempty,datetime=2006-01-02"`
+	StoppingReason *string   `json:"stoppingReason" validate:"omitempty,max=500"`
+	JourneyState   string    `json:"journeyState"   validate:"oneof=OnGoing Failed Succeeded"`
+	Active         bool      `json:"active"`
 }

@@ -68,6 +68,21 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if res.Sessions, err = s.datasyncRepo.ListSessions(ctx, userID, since); err != nil {
 		return nil, err
 	}
+	if res.User, err = s.datasyncRepo.GetUser(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.Goals, err = s.datasyncRepo.ListGoals(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.Profiles, err = s.datasyncRepo.ListProfiles(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.ActiveGoal, res.ActiveProfile, err = s.datasyncRepo.GetActivePointers(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.Journeys, err = s.datasyncRepo.ListJourneys(ctx, userID, since); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -122,6 +137,22 @@ func lowerClientIDs(recs *SyncRecords) {
 		for i := range s.Workouts {
 			lowerRef(&s.Workouts[i])
 		}
+	}
+	for _, g := range recs.Goals {
+		lowerID(g.ClientID)
+	}
+	for _, p := range recs.Profiles {
+		lowerID(p.ClientID)
+	}
+	for _, j := range recs.Journeys {
+		lowerID(j.ClientID)
+		lowerRef(&j.Goal)
+	}
+	if recs.ActiveGoal != nil {
+		lowerRef(recs.ActiveGoal)
+	}
+	if recs.ActiveProfile != nil {
+		lowerRef(recs.ActiveProfile)
 	}
 }
 

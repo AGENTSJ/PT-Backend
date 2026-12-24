@@ -77,6 +77,24 @@ func (r *DatasyncRepository) SaveRecords(ctx context.Context, userID int64, recs
 	if err := saveSessions(ctx, tx, userID, recs.Sessions); err != nil {
 		return nil, err
 	}
+	if err := saveUser(ctx, tx, userID, recs.User); err != nil {
+		return nil, err
+	}
+	if ids.Goals, err = saveGoals(ctx, tx, userID, recs.Goals); err != nil {
+		return nil, err
+	}
+	if ids.Profiles, err = saveProfiles(ctx, tx, userID, recs.Profiles); err != nil {
+		return nil, err
+	}
+	if err := saveActivePointer(ctx, tx, "user_goals", "active_user_goals", "active_goal_id", "activeGoal", userID, recs.ActiveGoal); err != nil {
+		return nil, err
+	}
+	if err := saveActivePointer(ctx, tx, "user_physical_profiles", "active_user_physical_profiles", "active_profile_id", "activeProfile", userID, recs.ActiveProfile); err != nil {
+		return nil, err
+	}
+	if ids.Journeys, err = saveJourneys(ctx, tx, userID, recs.Journeys); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, apperror.FromDB(err, "Sync")
