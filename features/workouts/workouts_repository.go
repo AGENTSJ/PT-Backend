@@ -290,7 +290,7 @@ func fillVolumes(ctx context.Context, byID map[int64]*Workout, idsJSON string) e
 func fillActiveSetCounts(ctx context.Context, byID map[int64]*Workout, idsJSON string, userID int64) error {
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT workout_id, COUNT(*) FROM workout_sets
-		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND user_id = @p2 AND is_active = 1
+		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND user_id = @p2 AND is_active = 1 AND deleted = 0
 		 GROUP BY workout_id`,
 		idsJSON, userID)
 	if err != nil {
@@ -370,7 +370,7 @@ func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error
 func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+setColumns+` FROM workout_sets
-		 WHERE user_id = @p1 AND (@p2 IS NULL OR workout_id = @p2)
+		 WHERE user_id = @p1 AND deleted = 0 AND (@p2 IS NULL OR workout_id = @p2)
 		 ORDER BY workout_id, value, id`,
 		userID, workoutID)
 	if err != nil {
@@ -383,7 +383,7 @@ func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workout
 // NotFound.
 func (r *WorkoutsRepository) GetSet(ctx context.Context, userID, id int64) (*WorkoutSet, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT `+setColumns+` FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
+		`SELECT `+setColumns+` FROM workout_sets WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Set")
 	}
@@ -450,7 +450,7 @@ func collectSets(ctx context.Context, rows *sql.Rows) ([]*WorkoutSet, error) {
 
 func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int64, isActive bool) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE workout_sets SET is_active = @p3 WHERE id = @p1 AND user_id = @p2`, id, userID, isActive)
+		`UPDATE workout_sets SET is_active = @p3 WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID, isActive)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
@@ -494,7 +494,7 @@ func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64,
 		`DELETE l
 		 FROM work_set_logs l
 		 JOIN workout_sets s ON s.id = l.workout_set_id
-		 WHERE s.id = @p1 AND s.user_id = @p2 AND l.log_date = CAST(@p3 AS DATE)`,
+		 WHERE s.id = @p1 AND s.user_id = @p2 AND s.deleted = 0 AND l.log_date = CAST(@p3 AS DATE)`,
 		setID, userID, date)
 	if err != nil {
 		return apperror.FromDB(err, "Log")
@@ -514,7 +514,7 @@ func (r *WorkoutsRepository) ListDailyFatigue(ctx context.Context, userID int64,
 		 FROM work_set_logs l
 		 JOIN workout_sets s    ON s.id = l.workout_set_id
 		 JOIN workout_volumes v ON v.workout_id = s.workout_id
-		 WHERE s.user_id = @p1 AND l.log_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
+		 WHERE s.user_id = @p1 AND s.deleted = 0 AND l.log_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 GROUP BY l.log_date, v.muscle_code
 		 ORDER BY l.log_date`,
 		userID, from, to)

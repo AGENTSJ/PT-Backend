@@ -211,7 +211,7 @@ func (r *JourneyAndGoalsRepository) CreateJourney(ctx context.Context, j *Journe
 // user is NotFound.
 func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id int64) (*Journey, error) {
 	j, err := scanJourney(db.Main.QueryRowContext(ctx,
-		journeySelect+` WHERE j.id = @p1 AND j.user_id = @p2`, id, userID,
+		journeySelect+` WHERE j.id = @p1 AND j.user_id = @p2 AND j.active = 1`, id, userID,
 	))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
@@ -222,7 +222,7 @@ func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id i
 // GetActiveJourney returns the user's ongoing journey, or nil if they have none.
 func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID int64) (*Journey, error) {
 	j, err := scanJourney(db.Main.QueryRowContext(ctx,
-		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = @p1)`,
+		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = @p1) AND j.active = 1`,
 		userID,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -237,7 +237,7 @@ func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID
 // ListJourneys returns all the user's journeys, most recently started first.
 func (r *JourneyAndGoalsRepository) ListJourneys(ctx context.Context, userID int64) ([]*Journey, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		journeySelect+` WHERE j.user_id = @p1 ORDER BY j.start_date DESC, j.id DESC`, userID,
+		journeySelect+` WHERE j.user_id = @p1 AND j.active = 1 ORDER BY j.start_date DESC, j.id DESC`, userID,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
@@ -270,7 +270,7 @@ func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) 
 
 	res, err := tx.ExecContext(ctx,
 		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5
-		 WHERE id = @p1 AND user_id = @p2 AND journey_state = N'OnGoing'`,
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1 AND journey_state = N'OnGoing'`,
 		j.ID, j.UserID, j.JourneyState, j.TillDate, j.StoppingReason,
 	)
 	if err != nil {

@@ -63,7 +63,7 @@ func (r *RoutinesAndSessionsRepository) UpdateRoutine(ctx context.Context, rt *R
 	err = tx.QueryRowContext(ctx,
 		`UPDATE routines SET name = @p3, description = @p4
 		 OUTPUT inserted.position, inserted.created_at
-		 WHERE id = @p1 AND user_id = @p2`,
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
 		rt.ID, rt.UserID, rt.Name, rt.Description,
 	).Scan(&rt.Position, &rt.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -106,7 +106,7 @@ func saveRoutineWorkouts(ctx context.Context, tx *sql.Tx, rt *Routine) error {
 // WorkoutIDs.
 func (r *RoutinesAndSessionsRepository) ListRoutines(ctx context.Context, userID int64) ([]*Routine, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT `+routineColumns+` FROM routines WHERE user_id = @p1 ORDER BY position, id`, userID)
+		`SELECT `+routineColumns+` FROM routines WHERE user_id = @p1 AND active = 1 ORDER BY position, id`, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
@@ -117,7 +117,7 @@ func (r *RoutinesAndSessionsRepository) ListRoutines(ctx context.Context, userID
 // routine is NotFound.
 func (r *RoutinesAndSessionsRepository) GetRoutine(ctx context.Context, userID, id int64) (*Routine, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT `+routineColumns+` FROM routines WHERE id = @p1 AND user_id = @p2`, id, userID)
+		`SELECT `+routineColumns+` FROM routines WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Routine")
 	}
@@ -188,14 +188,14 @@ func (r *RoutinesAndSessionsRepository) ReorderRoutines(ctx context.Context, use
 	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routines WHERE user_id = @p1`, userID).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routines WHERE user_id = @p1 AND active = 1`, userID).Scan(&total); err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE r SET position = CAST(t.[key] AS INT)
 		 FROM routines r
 		 JOIN OPENJSON(@p2) t ON r.id = CAST(t.value AS BIGINT)
-		 WHERE r.user_id = @p1`,
+		 WHERE r.user_id = @p1 AND r.active = 1`,
 		userID, db.IDsJSON(routineIDs))
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
