@@ -37,7 +37,7 @@ func (r *AdvicesRepository) CreateAdvice(ctx context.Context, a *Advice) error {
 // ListAdvices returns all userID's advices, newest first.
 func (r *AdvicesRepository) ListAdvices(ctx context.Context, userID int64) ([]*Advice, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT `+adviceColumns+` FROM advices WHERE user_id = @p1 ORDER BY created_at DESC, id DESC`, userID)
+		`SELECT `+adviceColumns+` FROM advices WHERE user_id = @p1 AND active = 1 ORDER BY created_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Advice")
 	}
@@ -60,10 +60,10 @@ func (r *AdvicesRepository) ListAdvices(ctx context.Context, userID int64) ([]*A
 // UpdateAdviceStatus sets the status of userID's advice and returns it.
 func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id int64, status AdviceStatus) (*Advice, error) {
 	a, err := scanAdvice(db.Main.QueryRowContext(ctx,
-		`UPDATE advices SET status = @p3
+		`UPDATE advices SET status = @p3, updated_at = SYSUTCDATETIME()
 		 OUTPUT inserted.id, inserted.user_id, inserted.title, inserted.description, inserted.conditions,
 		        inserted.category, inserted.status, inserted.created_at
-		 WHERE id = @p1 AND user_id = @p2`,
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
 		id, userID, status))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Advice")
@@ -71,8 +71,13 @@ func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id i
 	return a, nil
 }
 
+// DeleteAdvice soft-deletes userID's advice (active = 0), so sync can tell
+// other devices to drop it.
 func (r *AdvicesRepository) DeleteAdvice(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx, `DELETE FROM advices WHERE id = @p1 AND user_id = @p2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE advices SET active = 0, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
+		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Advice")
 	}

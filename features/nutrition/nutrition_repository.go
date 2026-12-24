@@ -308,7 +308,7 @@ func (r *NutritionRepository) SuggestFoods(ctx context.Context, userID int64, me
 // stays on the days it was logged. Default foods are NotFound here.
 func (r *NutritionRepository) DeactivateFood(ctx context.Context, userID, id int64) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE foods SET active = 0 WHERE id = @p1 AND user_id = @p2`, id, userID)
+		`UPDATE foods SET active = 0, updated_at = SYSUTCDATETIME() WHERE id = @p1 AND user_id = @p2`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Food")
 	}
@@ -407,7 +407,8 @@ func (r *NutritionRepository) ListDays(ctx context.Context, userID int64, from, 
 
 // AddLoggedFood saves lf in the mealCode meal of day.UserID's day.DateTime and
 // fills in lf.ID. If that day isn't stored yet, day and day.Meals are created
-// first in the same transaction, and their IDs are filled in.
+// first in the same transaction, and their IDs are filled in. An existing
+// day's updated_at is bumped, so sync sends the day again.
 func (r *NutritionRepository) AddLoggedFood(ctx context.Context, day *Day, mealCode MealCode, lf *LoggedFood) error {
 	type mealRow struct {
 		MealCode string
@@ -442,7 +443,9 @@ func (r *NutritionRepository) AddLoggedFood(ctx context.Context, day *Day, mealC
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		err = tx.QueryRowContext(ctx,
-			`SELECT id FROM days WHERE user_id = @p1 AND date_time = CAST(@p2 AS DATE)`,
+			`UPDATE days SET updated_at = SYSUTCDATETIME()
+			 OUTPUT inserted.id
+			 WHERE user_id = @p1 AND date_time = CAST(@p2 AS DATE)`,
 			day.UserID, day.DateTime,
 		).Scan(&day.ID)
 		if err != nil {
@@ -483,31 +486,55 @@ func (r *NutritionRepository) AddLoggedFood(ctx context.Context, day *Day, mealC
 }
 
 // UpdateLoggedFood changes the serving and quantity of userID's logged food
-// lf.ID.
+// lf.ID and bumps its day's updated_at.
 func (r *NutritionRepository) UpdateLoggedFood(ctx context.Context, userID int64, lf *LoggedFood) error {
-	res, err := db.Main.ExecContext(ctx,
-		`UPDATE lf SET serving_id = @p2, quantity = @p3
-		 FROM logged_foods lf
-		 JOIN meals m ON m.id = lf.meal_id
-		 JOIN days d  ON d.id = m.day_id
-		 WHERE lf.id = @p1 AND d.user_id = @p4`,
-		lf.ID, lf.Serving.ID, lf.Quantity, userID)
+	tx, err := db.Main.BeginTx(ctx, nil)
 	if err != nil {
 		return apperror.FromDB(err, "Logged food")
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return apperror.NotFound("Logged food not found")
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	if err := bumpDayOfLoggedFood(ctx, tx, userID, lf.ID); err != nil {
+		return err
 	}
-	return nil
+	_, err = tx.ExecContext(ctx,
+		`UPDATE logged_foods SET serving_id = @p2, quantity = @p3, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1`,
+		lf.ID, lf.Serving.ID, lf.Quantity)
+	if err != nil {
+		return apperror.FromDB(err, "Logged food")
+	}
+	return apperror.FromDB(tx.Commit(), "Logged food")
 }
 
-// DeleteLoggedFood removes userID's logged food id. Its day stays stored.
+// DeleteLoggedFood removes userID's logged food id and bumps its day's
+// updated_at, so sync sends the day without it. The day stays stored.
 func (r *NutritionRepository) DeleteLoggedFood(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx,
-		`DELETE lf
-		 FROM logged_foods lf
-		 JOIN meals m ON m.id = lf.meal_id
-		 JOIN days d  ON d.id = m.day_id
+	tx, err := db.Main.BeginTx(ctx, nil)
+	if err != nil {
+		return apperror.FromDB(err, "Logged food")
+	}
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	if err := bumpDayOfLoggedFood(ctx, tx, userID, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM logged_foods WHERE id = @p1`, id); err != nil {
+		return apperror.FromDB(err, "Logged food")
+	}
+	return apperror.FromDB(tx.Commit(), "Logged food")
+}
+
+// bumpDayOfLoggedFood sets updated_at on the day holding userID's logged
+// food id, locking that day until the transaction ends. A logged food of
+// another user, or none, is NotFound. Run it before changing the logged food:
+// after a delete there is no row left to find the day by.
+func bumpDayOfLoggedFood(ctx context.Context, tx *sql.Tx, userID, id int64) error {
+	res, err := tx.ExecContext(ctx,
+		`UPDATE d SET updated_at = SYSUTCDATETIME()
+		 FROM days d
+		 JOIN meals m        ON m.day_id = d.id
+		 JOIN logged_foods lf ON lf.meal_id = m.id
 		 WHERE lf.id = @p1 AND d.user_id = @p2`,
 		id, userID)
 	if err != nil {

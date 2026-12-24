@@ -56,7 +56,7 @@ func (r *JourneyAndGoalsRepository) CreateGoal(ctx context.Context, g *UserGoal)
 	_, err = tx.ExecContext(ctx,
 		`MERGE active_user_goals WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2)) AS s (user_id, active_goal_id) ON t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET active_goal_id = s.active_goal_id
+		 WHEN MATCHED THEN UPDATE SET active_goal_id = s.active_goal_id, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (user_id, active_goal_id) VALUES (s.user_id, s.active_goal_id);`,
 		g.UserID, g.ID,
 	)
@@ -211,7 +211,7 @@ func (r *JourneyAndGoalsRepository) CreateJourney(ctx context.Context, j *Journe
 // user is NotFound.
 func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id int64) (*Journey, error) {
 	j, err := scanJourney(db.Main.QueryRowContext(ctx,
-		journeySelect+` WHERE j.id = @p1 AND j.user_id = @p2`, id, userID,
+		journeySelect+` WHERE j.id = @p1 AND j.user_id = @p2 AND j.active = 1`, id, userID,
 	))
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
@@ -222,7 +222,7 @@ func (r *JourneyAndGoalsRepository) GetJourney(ctx context.Context, userID, id i
 // GetActiveJourney returns the user's ongoing journey, or nil if they have none.
 func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID int64) (*Journey, error) {
 	j, err := scanJourney(db.Main.QueryRowContext(ctx,
-		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = @p1)`,
+		journeySelect+` WHERE j.id = (SELECT active_journey_id FROM active_journeys WHERE user_id = @p1) AND j.active = 1`,
 		userID,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -237,7 +237,7 @@ func (r *JourneyAndGoalsRepository) GetActiveJourney(ctx context.Context, userID
 // ListJourneys returns all the user's journeys, most recently started first.
 func (r *JourneyAndGoalsRepository) ListJourneys(ctx context.Context, userID int64) ([]*Journey, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		journeySelect+` WHERE j.user_id = @p1 ORDER BY j.start_date DESC, j.id DESC`, userID,
+		journeySelect+` WHERE j.user_id = @p1 AND j.active = 1 ORDER BY j.start_date DESC, j.id DESC`, userID,
 	)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Journey")
@@ -269,8 +269,9 @@ func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) 
 	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5
-		 WHERE id = @p1 AND user_id = @p2 AND journey_state = N'OnGoing'`,
+		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5,
+		                     updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1 AND journey_state = N'OnGoing'`,
 		j.ID, j.UserID, j.JourneyState, j.TillDate, j.StoppingReason,
 	)
 	if err != nil {
@@ -353,11 +354,13 @@ func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID 
 	return days, nil
 }
 
-// DeleteJourney removes one of the user's ended journeys. An ongoing journey
-// is a Conflict.
+// DeleteJourney soft-deletes one of the user's ended journeys (active = 0),
+// so sync can tell other devices to drop it. An ongoing journey is a
+// Conflict.
 func (r *JourneyAndGoalsRepository) DeleteJourney(ctx context.Context, userID, id int64) error {
 	res, err := db.Main.ExecContext(ctx,
-		`DELETE FROM journeys WHERE id = @p1 AND user_id = @p2 AND journey_state <> N'OnGoing'`,
+		`UPDATE journeys SET active = 0, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1 AND journey_state <> N'OnGoing'`,
 		id, userID,
 	)
 	if err != nil {

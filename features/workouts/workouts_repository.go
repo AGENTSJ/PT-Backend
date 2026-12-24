@@ -65,7 +65,7 @@ func (r *WorkoutsRepository) UpdateWorkout(ctx context.Context, w *Workout) erro
 	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE workouts SET name = @p3, description = @p4, image_url = @p5
+		`UPDATE workouts SET name = @p3, description = @p4, image_url = @p5, updated_at = SYSUTCDATETIME()
 		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
 		w.ID, w.UserID, w.Name, w.Description, w.ImageURL,
 	)
@@ -230,7 +230,7 @@ func (r *WorkoutsRepository) GetWorkoutDetails(ctx context.Context, userID, id i
 // workouts are NotFound here.
 func (r *WorkoutsRepository) DeactivateWorkout(ctx context.Context, userID, id int64) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE workouts SET active = 0 WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
+		`UPDATE workouts SET active = 0, updated_at = SYSUTCDATETIME() WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
@@ -290,7 +290,7 @@ func fillVolumes(ctx context.Context, byID map[int64]*Workout, idsJSON string) e
 func fillActiveSetCounts(ctx context.Context, byID map[int64]*Workout, idsJSON string, userID int64) error {
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT workout_id, COUNT(*) FROM workout_sets
-		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND user_id = @p2 AND is_active = 1
+		 WHERE workout_id IN (SELECT CAST(value AS BIGINT) FROM OPENJSON(@p1)) AND user_id = @p2 AND is_active = 1 AND deleted = 0
 		 GROUP BY workout_id`,
 		idsJSON, userID)
 	if err != nil {
@@ -317,16 +317,19 @@ func (r *WorkoutsRepository) UpsertNote(ctx context.Context, userID, workoutID i
 		`MERGE workout_notes WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2, @p3)) AS s (workout_id, user_id, note)
 		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET note = s.note
+		 WHEN MATCHED THEN UPDATE SET note = s.note, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (workout_id, user_id, note) VALUES (s.workout_id, s.user_id, s.note);`,
 		workoutID, userID, note)
 	return apperror.FromDB(err, "Note")
 }
 
-// DeleteNote removes userID's note on the workout, if there is one.
+// DeleteNote clears userID's note on the workout, if there is one. The row
+// stays with a NULL note and a new updated_at, so sync can tell devices it was
+// cleared; reads treat it like no note.
 func (r *WorkoutsRepository) DeleteNote(ctx context.Context, userID, workoutID int64) error {
 	_, err := db.Main.ExecContext(ctx,
-		`DELETE FROM workout_notes WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
+		`UPDATE workout_notes SET note = NULL, updated_at = SYSUTCDATETIME()
+		 WHERE workout_id = @p1 AND user_id = @p2 AND note IS NOT NULL`, workoutID, userID)
 	return apperror.FromDB(err, "Note")
 }
 
@@ -335,17 +338,19 @@ func (r *WorkoutsRepository) UpsertPercentageDrop(ctx context.Context, userID, w
 		`MERGE workout_percentage_drops WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2, @p3)) AS s (user_id, workout_id, drop_percent)
 		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET drop_percent = s.drop_percent
+		 WHEN MATCHED THEN UPDATE SET drop_percent = s.drop_percent, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (user_id, workout_id, drop_percent) VALUES (s.user_id, s.workout_id, s.drop_percent);`,
 		userID, workoutID, dropPercent)
 	return apperror.FromDB(err, "Percentage drop")
 }
 
-// DeletePercentageDrop removes userID's percentage drop on the workout, if
-// there is one, so the app default applies again.
+// DeletePercentageDrop clears userID's percentage drop on the workout, if
+// there is one, so the app default applies again. Like DeleteNote it keeps
+// the row with a NULL value and a new updated_at for sync.
 func (r *WorkoutsRepository) DeletePercentageDrop(ctx context.Context, userID, workoutID int64) error {
 	_, err := db.Main.ExecContext(ctx,
-		`DELETE FROM workout_percentage_drops WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
+		`UPDATE workout_percentage_drops SET drop_percent = NULL, updated_at = SYSUTCDATETIME()
+		 WHERE workout_id = @p1 AND user_id = @p2 AND drop_percent IS NOT NULL`, workoutID, userID)
 	return apperror.FromDB(err, "Percentage drop")
 }
 
@@ -370,7 +375,7 @@ func (r *WorkoutsRepository) CreateSet(ctx context.Context, s *WorkoutSet) error
 func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workoutID *int64) ([]*WorkoutSet, error) {
 	rows, err := db.Main.QueryContext(ctx,
 		`SELECT `+setColumns+` FROM workout_sets
-		 WHERE user_id = @p1 AND (@p2 IS NULL OR workout_id = @p2)
+		 WHERE user_id = @p1 AND deleted = 0 AND (@p2 IS NULL OR workout_id = @p2)
 		 ORDER BY workout_id, value, id`,
 		userID, workoutID)
 	if err != nil {
@@ -383,7 +388,7 @@ func (r *WorkoutsRepository) ListSets(ctx context.Context, userID int64, workout
 // NotFound.
 func (r *WorkoutsRepository) GetSet(ctx context.Context, userID, id int64) (*WorkoutSet, error) {
 	rows, err := db.Main.QueryContext(ctx,
-		`SELECT `+setColumns+` FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
+		`SELECT `+setColumns+` FROM workout_sets WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID)
 	if err != nil {
 		return nil, apperror.FromDB(err, "Set")
 	}
@@ -450,7 +455,7 @@ func collectSets(ctx context.Context, rows *sql.Rows) ([]*WorkoutSet, error) {
 
 func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int64, isActive bool) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE workout_sets SET is_active = @p3 WHERE id = @p1 AND user_id = @p2`, id, userID, isActive)
+		`UPDATE workout_sets SET is_active = @p3, updated_at = SYSUTCDATETIME() WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID, isActive)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
@@ -460,9 +465,14 @@ func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int
 	return nil
 }
 
-// DeleteSet removes userID's set and its logs.
+// DeleteSet soft-deletes userID's set (deleted = 1; is_active is the user's
+// enable/disable toggle), so sync can tell other devices to drop it. Its logs
+// stay, hidden with it.
 func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx, `DELETE FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE workout_sets SET deleted = 1, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND deleted = 0`,
+		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
@@ -473,28 +483,50 @@ func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) er
 }
 
 // UpsertLog saves l as its set's log for l.LogDate, replacing the value of an
-// existing log on that date, and fills in its ID and CreatedAt. The caller
+// existing log on that date, and fills in its ID and CreatedAt. It bumps the
+// set's updated_at, so sync sends the set with its logs again. The caller
 // must have checked the set belongs to the user.
 func (r *WorkoutsRepository) UpsertLog(ctx context.Context, l *WorkSetLog) error {
-	err := db.Main.QueryRowContext(ctx,
+	tx, err := db.Main.BeginTx(ctx, nil)
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	_, err = tx.ExecContext(ctx,
+		`UPDATE workout_sets SET updated_at = SYSUTCDATETIME() WHERE id = @p1`, l.WorkoutSetID)
+	if err != nil {
+		return apperror.FromDB(err, "Set")
+	}
+	err = tx.QueryRowContext(ctx,
 		`MERGE work_set_logs WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, CAST(@p2 AS DATE), @p3)) AS s (workout_set_id, log_date, value)
 		    ON t.workout_set_id = s.workout_set_id AND t.log_date = s.log_date
-		 WHEN MATCHED THEN UPDATE SET value = s.value
+		 WHEN MATCHED THEN UPDATE SET value = s.value, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (workout_set_id, log_date, value) VALUES (s.workout_set_id, s.log_date, s.value)
 		 OUTPUT inserted.id, inserted.created_at;`,
 		l.WorkoutSetID, l.LogDate, l.Value,
 	).Scan(&l.ID, &l.CreatedAt)
-	return apperror.FromDB(err, "Log")
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	return apperror.FromDB(tx.Commit(), "Log")
 }
 
-// DeleteLog removes the log of userID's set on date.
+// DeleteLog removes the log of userID's set on date and bumps the set's
+// updated_at, so sync sends the set without it.
 func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64, date time.Time) error {
-	res, err := db.Main.ExecContext(ctx,
+	tx, err := db.Main.BeginTx(ctx, nil)
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	res, err := tx.ExecContext(ctx,
 		`DELETE l
 		 FROM work_set_logs l
 		 JOIN workout_sets s ON s.id = l.workout_set_id
-		 WHERE s.id = @p1 AND s.user_id = @p2 AND l.log_date = CAST(@p3 AS DATE)`,
+		 WHERE s.id = @p1 AND s.user_id = @p2 AND s.deleted = 0 AND l.log_date = CAST(@p3 AS DATE)`,
 		setID, userID, date)
 	if err != nil {
 		return apperror.FromDB(err, "Log")
@@ -502,7 +534,13 @@ func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Log not found")
 	}
-	return nil
+	// The DELETE above found the set as userID's, so no owner check here.
+	_, err = tx.ExecContext(ctx,
+		`UPDATE workout_sets SET updated_at = SYSUTCDATETIME() WHERE id = @p1`, setID)
+	if err != nil {
+		return apperror.FromDB(err, "Set")
+	}
+	return apperror.FromDB(tx.Commit(), "Log")
 }
 
 // ListDailyFatigue returns, for each date between from and to (inclusive)
@@ -514,7 +552,7 @@ func (r *WorkoutsRepository) ListDailyFatigue(ctx context.Context, userID int64,
 		 FROM work_set_logs l
 		 JOIN workout_sets s    ON s.id = l.workout_set_id
 		 JOIN workout_volumes v ON v.workout_id = s.workout_id
-		 WHERE s.user_id = @p1 AND l.log_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
+		 WHERE s.user_id = @p1 AND s.deleted = 0 AND l.log_date BETWEEN CAST(@p2 AS DATE) AND CAST(@p3 AS DATE)
 		 GROUP BY l.log_date, v.muscle_code
 		 ORDER BY l.log_date`,
 		userID, from, to)
