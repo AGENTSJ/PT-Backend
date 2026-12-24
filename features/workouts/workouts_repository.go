@@ -455,7 +455,7 @@ func collectSets(ctx context.Context, rows *sql.Rows) ([]*WorkoutSet, error) {
 
 func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int64, isActive bool) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE workout_sets SET is_active = @p3 WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID, isActive)
+		`UPDATE workout_sets SET is_active = @p3, updated_at = SYSUTCDATETIME() WHERE id = @p1 AND user_id = @p2 AND deleted = 0`, id, userID, isActive)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}
@@ -483,24 +483,46 @@ func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) er
 }
 
 // UpsertLog saves l as its set's log for l.LogDate, replacing the value of an
-// existing log on that date, and fills in its ID and CreatedAt. The caller
+// existing log on that date, and fills in its ID and CreatedAt. It bumps the
+// set's updated_at, so sync sends the set with its logs again. The caller
 // must have checked the set belongs to the user.
 func (r *WorkoutsRepository) UpsertLog(ctx context.Context, l *WorkSetLog) error {
-	err := db.Main.QueryRowContext(ctx,
+	tx, err := db.Main.BeginTx(ctx, nil)
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	_, err = tx.ExecContext(ctx,
+		`UPDATE workout_sets SET updated_at = SYSUTCDATETIME() WHERE id = @p1`, l.WorkoutSetID)
+	if err != nil {
+		return apperror.FromDB(err, "Set")
+	}
+	err = tx.QueryRowContext(ctx,
 		`MERGE work_set_logs WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, CAST(@p2 AS DATE), @p3)) AS s (workout_set_id, log_date, value)
 		    ON t.workout_set_id = s.workout_set_id AND t.log_date = s.log_date
-		 WHEN MATCHED THEN UPDATE SET value = s.value
+		 WHEN MATCHED THEN UPDATE SET value = s.value, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (workout_set_id, log_date, value) VALUES (s.workout_set_id, s.log_date, s.value)
 		 OUTPUT inserted.id, inserted.created_at;`,
 		l.WorkoutSetID, l.LogDate, l.Value,
 	).Scan(&l.ID, &l.CreatedAt)
-	return apperror.FromDB(err, "Log")
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	return apperror.FromDB(tx.Commit(), "Log")
 }
 
-// DeleteLog removes the log of userID's set on date.
+// DeleteLog removes the log of userID's set on date and bumps the set's
+// updated_at, so sync sends the set without it.
 func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64, date time.Time) error {
-	res, err := db.Main.ExecContext(ctx,
+	tx, err := db.Main.BeginTx(ctx, nil)
+	if err != nil {
+		return apperror.FromDB(err, "Log")
+	}
+	defer tx.Rollback() // undoes everything below unless Commit runs
+
+	res, err := tx.ExecContext(ctx,
 		`DELETE l
 		 FROM work_set_logs l
 		 JOIN workout_sets s ON s.id = l.workout_set_id
@@ -512,7 +534,13 @@ func (r *WorkoutsRepository) DeleteLog(ctx context.Context, userID, setID int64,
 	if n, _ := res.RowsAffected(); n == 0 {
 		return apperror.NotFound("Log not found")
 	}
-	return nil
+	// The DELETE above found the set as userID's, so no owner check here.
+	_, err = tx.ExecContext(ctx,
+		`UPDATE workout_sets SET updated_at = SYSUTCDATETIME() WHERE id = @p1`, setID)
+	if err != nil {
+		return apperror.FromDB(err, "Set")
+	}
+	return apperror.FromDB(tx.Commit(), "Log")
 }
 
 // ListDailyFatigue returns, for each date between from and to (inclusive)
