@@ -56,6 +56,15 @@ func (r *DatasyncRepository) SaveRecords(ctx context.Context, userID int64, recs
 	if ids.Foods, err = saveFoods(ctx, tx, userID, recs.Foods); err != nil {
 		return nil, err
 	}
+	if ids.Workouts, err = saveWorkouts(ctx, tx, userID, recs.Workouts); err != nil {
+		return nil, err
+	}
+	if err := saveWorkoutNotes(ctx, tx, userID, recs.WorkoutNotes); err != nil {
+		return nil, err
+	}
+	if err := savePercentageDrops(ctx, tx, userID, recs.PercentageDrops); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, apperror.FromDB(err, "Sync")

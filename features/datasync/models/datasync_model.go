@@ -14,7 +14,10 @@ type SyncDownRequest struct {
 // drop them; sync-up (POST /datasync/up) sends it with what changed on the
 // device. The record types are the same both ways.
 type SyncRecords struct {
-	Foods []*FoodRecord `json:"foods" validate:"max=5000,dive"`
+	Foods           []*FoodRecord           `json:"foods"           validate:"max=5000,dive"`
+	Workouts        []*WorkoutRecord        `json:"workouts"        validate:"max=5000,dive"`
+	WorkoutNotes    []*WorkoutNoteRecord    `json:"workoutNotes"    validate:"max=5000,dive"`
+	PercentageDrops []*PercentageDropRecord `json:"percentageDrops" validate:"max=5000,dive"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -34,7 +37,8 @@ type SyncUpResponse struct {
 
 // SyncUpIDs has one list per aggregate of SyncRecords that has client IDs.
 type SyncUpIDs struct {
-	Foods []SyncedID `json:"foods"`
+	Foods    []SyncedID `json:"foods"`
+	Workouts []SyncedID `json:"workouts"`
 }
 
 // SyncedID pairs a record's client ID with its server ID.
@@ -87,4 +91,44 @@ type NutrientRecord struct {
 	Nutrient string  `json:"nutrient" validate:"notblank,max=30"`
 	Unit     string  `json:"unit"     validate:"oneof=g mg mcg"`
 	Value    float64 `json:"value"    validate:"gte=0"`
+}
+
+// ---------------------------------------------------------------------------
+// Workouts
+// ---------------------------------------------------------------------------
+
+// WorkoutRecord is a workout with how much one set of it trains each muscle.
+//
+// Down: the default workouts and the user's own changed since the last sync,
+// active or not. Up: only the user's own; the volumes sent replace the
+// stored ones. A record pointing at a default workout is ignored.
+type WorkoutRecord struct {
+	ClientID    *string        `json:"clientId"    validate:"required,uuid"`
+	ID          int64          `json:"id"          validate:"gte=0"`
+	IsDefault   bool           `json:"isDefault"`
+	Name        string         `json:"name"        validate:"notblank,max=100"`
+	Description string         `json:"description" validate:"max=5000"`
+	ImageURL    *string        `json:"imageUrl"    validate:"omitempty,max=2000"`
+	Active      bool           `json:"active"`
+	Volumes     []VolumeRecord `json:"volumes"     validate:"unique=MuscleCode,dive"`
+}
+
+// VolumeRecord is how much one set of a workout trains MuscleCode.
+type VolumeRecord struct {
+	MuscleCode string  `json:"muscleCode" validate:"notblank,max=20"`
+	Volume     float64 `json:"volume"     validate:"gt=0,lte=100"`
+}
+
+// WorkoutNoteRecord is the user's note on a workout (default or their own).
+// A nil Note means it was cleared.
+type WorkoutNoteRecord struct {
+	Workout EntityRef `json:"workout"`
+	Note    *string   `json:"note" validate:"omitempty,max=5000"`
+}
+
+// PercentageDropRecord is the user's percentage drop on a workout. A nil
+// PercentageDrop means it was cleared, so the app default applies.
+type PercentageDropRecord struct {
+	Workout        EntityRef `json:"workout"`
+	PercentageDrop *float64  `json:"percentageDrop" validate:"omitempty,gte=0,lt=100"`
 }

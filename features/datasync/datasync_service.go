@@ -47,6 +47,15 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if res.Foods, err = s.datasyncRepo.ListFoods(ctx, userID, since); err != nil {
 		return nil, err
 	}
+	if res.Workouts, err = s.datasyncRepo.ListWorkouts(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.WorkoutNotes, err = s.datasyncRepo.ListWorkoutNotes(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	if res.PercentageDrops, err = s.datasyncRepo.ListPercentageDrops(ctx, userID, since); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -69,6 +78,15 @@ func (s *DatasyncService) SyncUp(ctx context.Context, userID int64, recs SyncRec
 func lowerClientIDs(recs *SyncRecords) {
 	for _, f := range recs.Foods {
 		lowerID(f.ClientID)
+	}
+	for _, w := range recs.Workouts {
+		lowerID(w.ClientID)
+	}
+	for _, n := range recs.WorkoutNotes {
+		lowerRef(&n.Workout)
+	}
+	for _, d := range recs.PercentageDrops {
+		lowerRef(&d.Workout)
 	}
 }
 
