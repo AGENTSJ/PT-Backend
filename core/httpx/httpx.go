@@ -18,7 +18,13 @@ import (
 // Decode reads a JSON request body (max 1 MB) into v and rejects unknown
 // fields. Failures come back as AppErrors with client-friendly messages.
 func Decode(w http.ResponseWriter, r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	return DecodeMax(w, r, v, 1<<20)
+}
+
+// DecodeMax is Decode with a body limit of maxBytes, for the few endpoints
+// that take more than 1 MB (e.g. a bulk sync upload).
+func DecodeMax(w http.ResponseWriter, r *http.Request, v any, maxBytes int64) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
 	if err == nil {

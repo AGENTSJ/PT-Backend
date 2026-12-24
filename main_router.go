@@ -7,6 +7,7 @@ import (
 	"pt/features/activity"
 	"pt/features/advices"
 	apphealth "pt/features/app_health"
+	"pt/features/datasync"
 	journeyandgoals "pt/features/journey_and_goals"
 	"pt/features/nutrition"
 	routinesandsessions "pt/features/routines_and_sessions"
@@ -35,5 +36,6 @@ func GetMainRoutes() *http.ServeMux {
 	httpx.Mount(mainRouter, "/routines", user.Authenticate(routinesandsessions.GetRoutinesRoutes()))
 	httpx.Mount(mainRouter, "/sessions", user.Authenticate(routinesandsessions.GetSessionsRoutes()))
 	httpx.Mount(mainRouter, "/advices", user.Authenticate(advices.GetAdvicesRoutes()))
+	httpx.Mount(mainRouter, "/datasync", user.Authenticate(datasync.GetDatasyncRoutes()))
 	return mainRouter
 }
