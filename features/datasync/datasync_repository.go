@@ -71,6 +71,9 @@ func (r *DatasyncRepository) SaveRecords(ctx context.Context, userID int64, recs
 	if ids.Routines, err = saveRoutines(ctx, tx, userID, recs.Routines); err != nil {
 		return nil, err
 	}
+	if err := saveDays(ctx, tx, userID, recs.Days); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, apperror.FromDB(err, "Sync")

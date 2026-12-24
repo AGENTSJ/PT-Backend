@@ -20,6 +20,7 @@ type SyncRecords struct {
 	PercentageDrops []*PercentageDropRecord `json:"percentageDrops" validate:"max=5000,dive"`
 	Sets            []*SetRecord            `json:"sets"            validate:"max=5000,dive"`
 	Routines        []*RoutineRecord        `json:"routines"        validate:"max=5000,dive"`
+	Days            []*DayRecord            `json:"days"            validate:"max=5000,unique=Date,dive"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -177,4 +178,35 @@ type RoutineRecord struct {
 	Active      bool        `json:"active"`
 	CreatedAt   time.Time   `json:"createdAt"`
 	Workouts    []EntityRef `json:"workouts"    validate:"max=100,dive"`
+}
+
+// ---------------------------------------------------------------------------
+// Days
+// ---------------------------------------------------------------------------
+
+// DayRecord is the user's food log on one date (yyyy-MM-dd, the client's
+// local date), found by its date. A day always has all five meals (the old
+// per-feature endpoints need them). On upload each meal's logged foods are
+// replaced by the ones sent; ID is only sent down.
+type DayRecord struct {
+	ID    int64        `json:"id"`
+	Date  string       `json:"date"  validate:"datetime=2006-01-02"`
+	Meals []MealRecord `json:"meals" validate:"len=5,unique=MealCode,dive"`
+}
+
+// MealRecord is one meal of a day with what was eaten in it.
+type MealRecord struct {
+	MealCode    string             `json:"mealCode"    validate:"oneof=BreakFast MorningSnacks Lunch EveningSnacks Dinner"`
+	Order       int                `json:"order"       validate:"gte=0"`
+	LoggedFoods []LoggedFoodRecord `json:"loggedFoods" validate:"max=200,dive"`
+}
+
+// LoggedFoodRecord is Quantity servings of the food's serving named
+// ServingName (the app uses the 1 g "grams" serving), eaten in a meal.
+type LoggedFoodRecord struct {
+	ClientID    *string   `json:"clientId"    validate:"required,uuid"`
+	ID          int64     `json:"id"          validate:"gte=0"`
+	Food        EntityRef `json:"food"`
+	ServingName string    `json:"servingName" validate:"notblank,max=50"`
+	Quantity    float64   `json:"quantity"    validate:"gt=0"`
 }
