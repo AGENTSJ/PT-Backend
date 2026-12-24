@@ -59,6 +59,9 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if res.Sets, err = s.datasyncRepo.ListSets(ctx, userID, since); err != nil {
 		return nil, err
 	}
+	if res.Routines, err = s.datasyncRepo.ListRoutines(ctx, userID, since); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -94,6 +97,12 @@ func lowerClientIDs(recs *SyncRecords) {
 	for _, s := range recs.Sets {
 		lowerID(s.ClientID)
 		lowerRef(&s.Workout)
+	}
+	for _, rt := range recs.Routines {
+		lowerID(rt.ClientID)
+		for i := range rt.Workouts {
+			lowerRef(&rt.Workouts[i])
+		}
 	}
 }
 

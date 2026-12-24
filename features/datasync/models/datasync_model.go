@@ -19,6 +19,7 @@ type SyncRecords struct {
 	WorkoutNotes    []*WorkoutNoteRecord    `json:"workoutNotes"    validate:"max=5000,dive"`
 	PercentageDrops []*PercentageDropRecord `json:"percentageDrops" validate:"max=5000,dive"`
 	Sets            []*SetRecord            `json:"sets"            validate:"max=5000,dive"`
+	Routines        []*RoutineRecord        `json:"routines"        validate:"max=5000,dive"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -41,6 +42,7 @@ type SyncUpIDs struct {
 	Foods    []SyncedID `json:"foods"`
 	Workouts []SyncedID `json:"workouts"`
 	Sets     []SyncedID `json:"sets"`
+	Routines []SyncedID `json:"routines"`
 }
 
 // SyncedID pairs a record's client ID with its server ID.
@@ -157,4 +159,22 @@ type SetRecord struct {
 type SetLogRecord struct {
 	LogDate string `json:"logDate" validate:"datetime=2006-01-02"`
 	Value   int    `json:"value"   validate:"gt=0,lte=1000"`
+}
+
+// ---------------------------------------------------------------------------
+// Routines
+// ---------------------------------------------------------------------------
+
+// RoutineRecord is one of the user's routines with its workouts in order.
+// Position orders the user's routines. The workouts sent replace the stored
+// ones. CreatedAt is only sent down.
+type RoutineRecord struct {
+	ClientID    *string     `json:"clientId"    validate:"required,uuid"`
+	ID          int64       `json:"id"          validate:"gte=0"`
+	Name        string      `json:"name"        validate:"notblank,max=100"`
+	Description string      `json:"description" validate:"max=5000"`
+	Position    int         `json:"position"    validate:"gte=0"`
+	Active      bool        `json:"active"`
+	CreatedAt   time.Time   `json:"createdAt"`
+	Workouts    []EntityRef `json:"workouts"    validate:"max=100,dive"`
 }
