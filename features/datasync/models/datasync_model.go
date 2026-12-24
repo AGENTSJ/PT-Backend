@@ -9,32 +9,82 @@ type SyncDownRequest struct {
 	Since string `json:"since" validate:"omitempty,datetime=2006-01-02T15:04:05Z07:00"`
 }
 
-// SyncDownResponse holds everything of the user's that changed after Since,
-// soft-deleted rows included so the client can drop them. ServerTime is the
-// database time taken before anything was read; the client sends it back as
-// the next Since. Each aggregate adds its list here.
-type SyncDownResponse struct {
-	ServerTime time.Time `json:"serverTime"`
+// SyncRecords holds one list per synced aggregate. Sync-down fills it with
+// what changed on the server, soft-deleted rows included so the client can
+// drop them; sync-up (POST /datasync/up) sends it with what changed on the
+// device. The record types are the same both ways.
+type SyncRecords struct {
+	Foods []*FoodRecord `json:"foods" validate:"max=5000,dive"`
 }
 
-// SyncUpRequest carries the client's records changed since its last sync, one
-// list per aggregate. Records are matched by ClientID, then by ID. Each
-// aggregate adds its list here; until then an unknown list is rejected.
-type SyncUpRequest struct{}
+// SyncDownResponse is SyncRecords plus ServerTime: the database time taken
+// before anything was read, which the client sends back as the next Since.
+type SyncDownResponse struct {
+	ServerTime time.Time `json:"serverTime"`
+	SyncRecords
+}
 
 // SyncUpResponse returns, per aggregate, the server ID of every record sent,
-// so the client can store IDs of new records. ServerTime is when the upload
-// was saved.
+// so the client can store the IDs of new records. ServerTime is when the
+// upload was saved.
 type SyncUpResponse struct {
 	ServerTime time.Time `json:"serverTime"`
 	IDs        SyncUpIDs `json:"ids"`
 }
 
-// SyncUpIDs has one list per aggregate of SyncUpRequest.
-type SyncUpIDs struct{}
+// SyncUpIDs has one list per aggregate of SyncRecords that has client IDs.
+type SyncUpIDs struct {
+	Foods []SyncedID `json:"foods"`
+}
 
 // SyncedID pairs a record's client ID with its server ID.
 type SyncedID struct {
 	ClientID string `json:"clientId"`
 	ID       int64  `json:"id"`
+}
+
+// EntityRef points at another record: by ClientID when the client made it,
+// else by ID. The server resolves ClientID first, so a reference to a record
+// created in the same upload works before it has an ID.
+type EntityRef struct {
+	ClientID *string `json:"clientId" validate:"omitempty,uuid"`
+	ID       int64   `json:"id"       validate:"gte=0"`
+}
+
+// ---------------------------------------------------------------------------
+// Foods
+// ---------------------------------------------------------------------------
+
+// FoodRecord is a food with its servings and nutrients (per 100 g).
+//
+// Down: the user's own foods changed since the last sync, plus the app's
+// default foods (IsDefault, no ClientID) logged on the days sent. Up: only the
+// user's own foods. Servings and nutrients are set when a food is created and
+// never change, so for an existing food only Name, ImageURL and Active are
+// saved. A record pointing at a default food is ignored: those are read-only.
+type FoodRecord struct {
+	ClientID  *string          `json:"clientId"  validate:"required,uuid"`
+	ID        int64            `json:"id"        validate:"gte=0"`
+	IsDefault bool             `json:"isDefault"`
+	Name      string           `json:"name"      validate:"notblank,max=100"`
+	ImageURL  *string          `json:"imageUrl"  validate:"omitempty,max=2000"`
+	Active    bool             `json:"active"`
+	Servings  []ServingRecord  `json:"servings"  validate:"min=1,unique=ServingsName,dive"`
+	Macros    []NutrientRecord `json:"macros"    validate:"unique=Nutrient,dive"`
+	Micros    []NutrientRecord `json:"micros"    validate:"unique=Nutrient,dive"`
+}
+
+// ServingRecord is a named portion of a food. Every food has a 1 g "grams"
+// serving.
+type ServingRecord struct {
+	ServingsName string  `json:"servingsName" validate:"notblank,max=50"`
+	InGrams      float64 `json:"inGrams"      validate:"gt=0"`
+}
+
+// NutrientRecord is one macro (unit "g") or micro (unit "mg" or "mcg") value
+// per 100 g of the food.
+type NutrientRecord struct {
+	Nutrient string  `json:"nutrient" validate:"notblank,max=30"`
+	Unit     string  `json:"unit"     validate:"oneof=g mg mcg"`
+	Value    float64 `json:"value"    validate:"gte=0"`
 }

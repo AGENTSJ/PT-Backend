@@ -2,6 +2,7 @@ package datasync
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"pt/core/apperror"
@@ -41,15 +42,42 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if err != nil {
 		return nil, err
 	}
-	_ = since // read by each aggregate's query once those are added
-	return &SyncDownResponse{ServerTime: serverTime}, nil
+
+	res := &SyncDownResponse{ServerTime: serverTime}
+	if res.Foods, err = s.datasyncRepo.ListFoods(ctx, userID, since); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // SyncUp saves the records userID sent and returns their server IDs.
-func (s *DatasyncService) SyncUp(ctx context.Context, userID int64, req SyncUpRequest) (*SyncUpResponse, error) {
+func (s *DatasyncService) SyncUp(ctx context.Context, userID int64, recs SyncRecords) (*SyncUpResponse, error) {
+	lowerClientIDs(&recs)
+	ids, err := s.datasyncRepo.SaveRecords(ctx, userID, &recs)
+	if err != nil {
+		return nil, err
+	}
 	serverTime, err := s.datasyncRepo.ServerTime(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &SyncUpResponse{ServerTime: serverTime, IDs: SyncUpIDs{}}, nil
+	return &SyncUpResponse{ServerTime: serverTime, IDs: *ids}, nil
+}
+
+// lowerClientIDs lower-cases every client ID in recs, so they compare equal
+// to the ones the server returns whatever case the client used.
+func lowerClientIDs(recs *SyncRecords) {
+	for _, f := range recs.Foods {
+		lowerID(f.ClientID)
+	}
+}
+
+func lowerID(id *string) {
+	if id != nil {
+		*id = strings.ToLower(*id)
+	}
+}
+
+func lowerRef(ref *EntityRef) {
+	lowerID(ref.ClientID)
 }

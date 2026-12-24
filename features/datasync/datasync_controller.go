@@ -55,7 +55,7 @@ func (c *DatasyncController) SyncUp(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
-	var req SyncUpRequest
+	var req SyncRecords
 	if err := httpx.DecodeMax(w, r, &req, datasyncMaxUpload); err != nil {
 		httpx.Fail(w, err)
 		return

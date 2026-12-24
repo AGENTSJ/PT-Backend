@@ -111,6 +111,8 @@ func message(fe validator.FieldError) string {
 			return "must be a date (yyyy-MM-dd)"
 		}
 		return "must be a date and time (RFC 3339, e.g. 2026-12-24T10:00:00Z)"
+	case "uuid":
+		return "must be a UUID"
 	case "email":
 		return "must be a valid email"
 	case "url":
