@@ -51,7 +51,7 @@ func (r *UserPhysicalProfileRepository) CreatePhysicalProfile(ctx context.Contex
 	_, err = tx.ExecContext(ctx,
 		`MERGE active_user_physical_profiles WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2)) AS s (user_id, active_profile_id) ON t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET active_profile_id = s.active_profile_id
+		 WHEN MATCHED THEN UPDATE SET active_profile_id = s.active_profile_id, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (user_id, active_profile_id) VALUES (s.user_id, s.active_profile_id);`,
 		p.UserID, p.ID,
 	)

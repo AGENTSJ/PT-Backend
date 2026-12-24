@@ -52,7 +52,7 @@ func (r *UserRepository) GetByAuthID(ctx context.Context, authID string) (*User,
 // Update saves u's name, gender and date of birth. An unknown user is NotFound.
 func (r *UserRepository) Update(ctx context.Context, u *User) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE users SET name = @p2, gender = @p3, date_of_birth = @p4 WHERE id = @p1`,
+		`UPDATE users SET name = @p2, gender = @p3, date_of_birth = @p4, updated_at = SYSUTCDATETIME() WHERE id = @p1`,
 		u.ID, u.Name, u.Gender, u.DateOfBirth,
 	)
 	if err != nil {
