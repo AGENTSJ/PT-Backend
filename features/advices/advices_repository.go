@@ -60,7 +60,7 @@ func (r *AdvicesRepository) ListAdvices(ctx context.Context, userID int64) ([]*A
 // UpdateAdviceStatus sets the status of userID's advice and returns it.
 func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id int64, status AdviceStatus) (*Advice, error) {
 	a, err := scanAdvice(db.Main.QueryRowContext(ctx,
-		`UPDATE advices SET status = @p3
+		`UPDATE advices SET status = @p3, updated_at = SYSUTCDATETIME()
 		 OUTPUT inserted.id, inserted.user_id, inserted.title, inserted.description, inserted.conditions,
 		        inserted.category, inserted.status, inserted.created_at
 		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
