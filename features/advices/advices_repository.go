@@ -71,8 +71,13 @@ func (r *AdvicesRepository) UpdateAdviceStatus(ctx context.Context, userID, id i
 	return a, nil
 }
 
+// DeleteAdvice soft-deletes userID's advice (active = 0), so sync can tell
+// other devices to drop it.
 func (r *AdvicesRepository) DeleteAdvice(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx, `DELETE FROM advices WHERE id = @p1 AND user_id = @p2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE advices SET active = 0, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
+		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Advice")
 	}

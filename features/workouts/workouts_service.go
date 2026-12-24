@@ -154,7 +154,7 @@ func (s *WorkoutsService) UpdateSet(ctx context.Context, userID, id int64, req U
 	return s.workoutsRepo.GetSet(ctx, userID, id)
 }
 
-// DeleteSet removes a set and all its logs.
+// DeleteSet removes a set; its logs are hidden with it (soft delete).
 func (s *WorkoutsService) DeleteSet(ctx context.Context, userID, id int64) error {
 	return s.workoutsRepo.DeleteSet(ctx, userID, id)
 }

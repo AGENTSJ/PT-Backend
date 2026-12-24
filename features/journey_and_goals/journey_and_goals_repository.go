@@ -353,11 +353,13 @@ func (r *JourneyAndGoalsRepository) ListJourneyDays(ctx context.Context, userID 
 	return days, nil
 }
 
-// DeleteJourney removes one of the user's ended journeys. An ongoing journey
-// is a Conflict.
+// DeleteJourney soft-deletes one of the user's ended journeys (active = 0),
+// so sync can tell other devices to drop it. An ongoing journey is a
+// Conflict.
 func (r *JourneyAndGoalsRepository) DeleteJourney(ctx context.Context, userID, id int64) error {
 	res, err := db.Main.ExecContext(ctx,
-		`DELETE FROM journeys WHERE id = @p1 AND user_id = @p2 AND journey_state <> N'OnGoing'`,
+		`UPDATE journeys SET active = 0, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1 AND journey_state <> N'OnGoing'`,
 		id, userID,
 	)
 	if err != nil {

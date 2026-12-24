@@ -460,9 +460,14 @@ func (r *WorkoutsRepository) UpdateSetActive(ctx context.Context, userID, id int
 	return nil
 }
 
-// DeleteSet removes userID's set and its logs.
+// DeleteSet soft-deletes userID's set (deleted = 1; is_active is the user's
+// enable/disable toggle), so sync can tell other devices to drop it. Its logs
+// stay, hidden with it.
 func (r *WorkoutsRepository) DeleteSet(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx, `DELETE FROM workout_sets WHERE id = @p1 AND user_id = @p2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE workout_sets SET deleted = 1, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND deleted = 0`,
+		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Set")
 	}

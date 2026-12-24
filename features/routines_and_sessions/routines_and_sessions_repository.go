@@ -207,8 +207,14 @@ func (r *RoutinesAndSessionsRepository) ReorderRoutines(ctx context.Context, use
 	return apperror.FromDB(tx.Commit(), "Routine")
 }
 
+// DeleteRoutine soft-deletes userID's routine (active = 0), so sync can tell
+// other devices to drop it. Its workouts_in_routine rows stay, hidden with it,
+// and its name is free for a new routine.
 func (r *RoutinesAndSessionsRepository) DeleteRoutine(ctx context.Context, userID, id int64) error {
-	res, err := db.Main.ExecContext(ctx, `DELETE FROM routines WHERE id = @p1 AND user_id = @p2`, id, userID)
+	res, err := db.Main.ExecContext(ctx,
+		`UPDATE routines SET active = 0, updated_at = SYSUTCDATETIME()
+		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
+		id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Routine")
 	}
