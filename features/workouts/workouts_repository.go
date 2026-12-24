@@ -65,7 +65,7 @@ func (r *WorkoutsRepository) UpdateWorkout(ctx context.Context, w *Workout) erro
 	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE workouts SET name = @p3, description = @p4, image_url = @p5
+		`UPDATE workouts SET name = @p3, description = @p4, image_url = @p5, updated_at = SYSUTCDATETIME()
 		 WHERE id = @p1 AND user_id = @p2 AND active = 1`,
 		w.ID, w.UserID, w.Name, w.Description, w.ImageURL,
 	)
@@ -230,7 +230,7 @@ func (r *WorkoutsRepository) GetWorkoutDetails(ctx context.Context, userID, id i
 // workouts are NotFound here.
 func (r *WorkoutsRepository) DeactivateWorkout(ctx context.Context, userID, id int64) error {
 	res, err := db.Main.ExecContext(ctx,
-		`UPDATE workouts SET active = 0 WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
+		`UPDATE workouts SET active = 0, updated_at = SYSUTCDATETIME() WHERE id = @p1 AND user_id = @p2 AND active = 1`, id, userID)
 	if err != nil {
 		return apperror.FromDB(err, "Workout")
 	}
@@ -317,16 +317,19 @@ func (r *WorkoutsRepository) UpsertNote(ctx context.Context, userID, workoutID i
 		`MERGE workout_notes WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2, @p3)) AS s (workout_id, user_id, note)
 		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET note = s.note
+		 WHEN MATCHED THEN UPDATE SET note = s.note, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (workout_id, user_id, note) VALUES (s.workout_id, s.user_id, s.note);`,
 		workoutID, userID, note)
 	return apperror.FromDB(err, "Note")
 }
 
-// DeleteNote removes userID's note on the workout, if there is one.
+// DeleteNote clears userID's note on the workout, if there is one. The row
+// stays with a NULL note and a new updated_at, so sync can tell devices it was
+// cleared; reads treat it like no note.
 func (r *WorkoutsRepository) DeleteNote(ctx context.Context, userID, workoutID int64) error {
 	_, err := db.Main.ExecContext(ctx,
-		`DELETE FROM workout_notes WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
+		`UPDATE workout_notes SET note = NULL, updated_at = SYSUTCDATETIME()
+		 WHERE workout_id = @p1 AND user_id = @p2 AND note IS NOT NULL`, workoutID, userID)
 	return apperror.FromDB(err, "Note")
 }
 
@@ -335,17 +338,19 @@ func (r *WorkoutsRepository) UpsertPercentageDrop(ctx context.Context, userID, w
 		`MERGE workout_percentage_drops WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2, @p3)) AS s (user_id, workout_id, drop_percent)
 		    ON t.workout_id = s.workout_id AND t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET drop_percent = s.drop_percent
+		 WHEN MATCHED THEN UPDATE SET drop_percent = s.drop_percent, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (user_id, workout_id, drop_percent) VALUES (s.user_id, s.workout_id, s.drop_percent);`,
 		userID, workoutID, dropPercent)
 	return apperror.FromDB(err, "Percentage drop")
 }
 
-// DeletePercentageDrop removes userID's percentage drop on the workout, if
-// there is one, so the app default applies again.
+// DeletePercentageDrop clears userID's percentage drop on the workout, if
+// there is one, so the app default applies again. Like DeleteNote it keeps
+// the row with a NULL value and a new updated_at for sync.
 func (r *WorkoutsRepository) DeletePercentageDrop(ctx context.Context, userID, workoutID int64) error {
 	_, err := db.Main.ExecContext(ctx,
-		`DELETE FROM workout_percentage_drops WHERE workout_id = @p1 AND user_id = @p2`, workoutID, userID)
+		`UPDATE workout_percentage_drops SET drop_percent = NULL, updated_at = SYSUTCDATETIME()
+		 WHERE workout_id = @p1 AND user_id = @p2 AND drop_percent IS NOT NULL`, workoutID, userID)
 	return apperror.FromDB(err, "Percentage drop")
 }
 
