@@ -74,6 +74,9 @@ func (r *DatasyncRepository) SaveRecords(ctx context.Context, userID int64, recs
 	if err := saveDays(ctx, tx, userID, recs.Days); err != nil {
 		return nil, err
 	}
+	if err := saveSessions(ctx, tx, userID, recs.Sessions); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, apperror.FromDB(err, "Sync")

@@ -65,6 +65,9 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if res.Days, err = s.datasyncRepo.ListDays(ctx, userID, since); err != nil {
 		return nil, err
 	}
+	if res.Sessions, err = s.datasyncRepo.ListSessions(ctx, userID, since); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -113,6 +116,11 @@ func lowerClientIDs(recs *SyncRecords) {
 				lowerID(d.Meals[i].LoggedFoods[j].ClientID)
 				lowerRef(&d.Meals[i].LoggedFoods[j].Food)
 			}
+		}
+	}
+	for _, s := range recs.Sessions {
+		for i := range s.Workouts {
+			lowerRef(&s.Workouts[i])
 		}
 	}
 }

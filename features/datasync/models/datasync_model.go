@@ -21,6 +21,7 @@ type SyncRecords struct {
 	Sets            []*SetRecord            `json:"sets"            validate:"max=5000,dive"`
 	Routines        []*RoutineRecord        `json:"routines"        validate:"max=5000,dive"`
 	Days            []*DayRecord            `json:"days"            validate:"max=5000,unique=Date,dive"`
+	Sessions        []*SessionRecord        `json:"sessions"        validate:"max=5000,unique=Date,dive"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -209,4 +210,17 @@ type LoggedFoodRecord struct {
 	Food        EntityRef `json:"food"`
 	ServingName string    `json:"servingName" validate:"notblank,max=50"`
 	Quantity    float64   `json:"quantity"    validate:"gt=0"`
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+// SessionRecord is the workouts the user trained on one date (yyyy-MM-dd,
+// the client's local date), in the order added, found by its date. The
+// workouts sent replace the stored ones; ID is only sent down.
+type SessionRecord struct {
+	ID       int64       `json:"id"`
+	Date     string      `json:"date"     validate:"datetime=2006-01-02"`
+	Workouts []EntityRef `json:"workouts" validate:"max=100,dive"`
 }
