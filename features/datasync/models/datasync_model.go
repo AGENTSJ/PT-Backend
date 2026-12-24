@@ -18,6 +18,7 @@ type SyncRecords struct {
 	Workouts        []*WorkoutRecord        `json:"workouts"        validate:"max=5000,dive"`
 	WorkoutNotes    []*WorkoutNoteRecord    `json:"workoutNotes"    validate:"max=5000,dive"`
 	PercentageDrops []*PercentageDropRecord `json:"percentageDrops" validate:"max=5000,dive"`
+	Sets            []*SetRecord            `json:"sets"            validate:"max=5000,dive"`
 }
 
 // SyncDownResponse is SyncRecords plus ServerTime: the database time taken
@@ -39,6 +40,7 @@ type SyncUpResponse struct {
 type SyncUpIDs struct {
 	Foods    []SyncedID `json:"foods"`
 	Workouts []SyncedID `json:"workouts"`
+	Sets     []SyncedID `json:"sets"`
 }
 
 // SyncedID pairs a record's client ID with its server ID.
@@ -131,4 +133,28 @@ type WorkoutNoteRecord struct {
 type PercentageDropRecord struct {
 	Workout        EntityRef `json:"workout"`
 	PercentageDrop *float64  `json:"percentageDrop" validate:"omitempty,gte=0,lt=100"`
+}
+
+// ---------------------------------------------------------------------------
+// Sets
+// ---------------------------------------------------------------------------
+
+// SetRecord is the user's set of a workout at one weight (Value, in kg) with
+// its logs. IsActive is the user's enable/disable toggle; Deleted is the
+// soft delete. The logs sent replace the stored ones.
+type SetRecord struct {
+	ClientID *string        `json:"clientId" validate:"required,uuid"`
+	ID       int64          `json:"id"       validate:"gte=0"`
+	Workout  EntityRef      `json:"workout"`
+	Value    float64        `json:"value"    validate:"gte=0,lte=1000"`
+	IsActive bool           `json:"isActive"`
+	Deleted  bool           `json:"deleted"`
+	Logs     []SetLogRecord `json:"logs"     validate:"max=5000,unique=LogDate,dive"`
+}
+
+// SetLogRecord is the reps (Value) done on a set on LogDate, the client's
+// local date (yyyy-MM-dd). A set has at most one log per date.
+type SetLogRecord struct {
+	LogDate string `json:"logDate" validate:"datetime=2006-01-02"`
+	Value   int    `json:"value"   validate:"gt=0,lte=1000"`
 }

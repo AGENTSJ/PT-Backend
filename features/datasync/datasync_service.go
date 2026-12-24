@@ -56,6 +56,9 @@ func (s *DatasyncService) SyncDown(ctx context.Context, userID int64, req SyncDo
 	if res.PercentageDrops, err = s.datasyncRepo.ListPercentageDrops(ctx, userID, since); err != nil {
 		return nil, err
 	}
+	if res.Sets, err = s.datasyncRepo.ListSets(ctx, userID, since); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 
@@ -87,6 +90,10 @@ func lowerClientIDs(recs *SyncRecords) {
 	}
 	for _, d := range recs.PercentageDrops {
 		lowerRef(&d.Workout)
+	}
+	for _, s := range recs.Sets {
+		lowerID(s.ClientID)
+		lowerRef(&s.Workout)
 	}
 }
 
