@@ -56,7 +56,7 @@ func (r *JourneyAndGoalsRepository) CreateGoal(ctx context.Context, g *UserGoal)
 	_, err = tx.ExecContext(ctx,
 		`MERGE active_user_goals WITH (HOLDLOCK) AS t
 		 USING (VALUES (@p1, @p2)) AS s (user_id, active_goal_id) ON t.user_id = s.user_id
-		 WHEN MATCHED THEN UPDATE SET active_goal_id = s.active_goal_id
+		 WHEN MATCHED THEN UPDATE SET active_goal_id = s.active_goal_id, updated_at = SYSUTCDATETIME()
 		 WHEN NOT MATCHED THEN INSERT (user_id, active_goal_id) VALUES (s.user_id, s.active_goal_id);`,
 		g.UserID, g.ID,
 	)
@@ -269,7 +269,8 @@ func (r *JourneyAndGoalsRepository) EndJourney(ctx context.Context, j *Journey) 
 	defer tx.Rollback() // undoes everything below unless Commit runs
 
 	res, err := tx.ExecContext(ctx,
-		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5
+		`UPDATE journeys SET journey_state = @p3, till_date = CAST(@p4 AS DATE), stopping_reason = @p5,
+		                     updated_at = SYSUTCDATETIME()
 		 WHERE id = @p1 AND user_id = @p2 AND active = 1 AND journey_state = N'OnGoing'`,
 		j.ID, j.UserID, j.JourneyState, j.TillDate, j.StoppingReason,
 	)
